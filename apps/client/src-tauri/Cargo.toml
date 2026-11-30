@@ -43,7 +43,7 @@ version="3"
 [dependencies.tauri-plugin-deep-link]
 version="2"
 [target.'cfg(windows)'.dependencies.rfd]
-version="0.15"
+version="0.18"
 
 [dev-dependencies]
 rcgen="0.13"
