@@ -5,8 +5,8 @@ on:
   pull_request:
   workflow_dispatch:
 concurrency:
-  group: connection-native-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: connection-native-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 jobs:
@@ -20,7 +20,7 @@ jobs:
       - id: scope
         run: |
           full=true
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] && git diff --quiet HEAD^1 HEAD -- apps/client/android apps/client/src-tauri/src apps/client/src-tauri/build.rs apps/client/src/connection scripts/engine-lab scripts/libbox scripts/android-smoke.sh ':(exclude)apps/client/src-tauri/src/windows.rs'; then
+          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]] && git diff --quiet HEAD^1 HEAD -- apps/client/android apps/client/src-tauri/src apps/client/src-tauri/build.rs apps/client/src/connection scripts/engine-lab scripts/libbox scripts/android-smoke.sh ':(exclude)apps/client/src-tauri/src/*windows.rs'; then
             full=false
           fi
           echo "full=$full" >> "$GITHUB_OUTPUT"
@@ -96,9 +96,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        sdk: ['24', '26', '28', '30', '33', '35', '36', '37.0']
+        sdk: ${{ fromJSON(needs.scope.outputs.full == 'true' && '["24","26","28","30","33","35","36","37.0"]' || '["35"]') }}
     needs: [build, scope]
-    if: needs.scope.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -218,26 +217,36 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm run tauri -- build --debug --bundles nsis --config src-tauri/engine-config.json
           if ($LASTEXITCODE) { throw 'NSIS build failed' }
-      - name: Install over signed 0.2.0 and reopen the encrypted library
-        if: vars.PLOOM_020_BASELINE_RUN != ''
+      - name: Check availability of authenticated 0.3.1 baseline
+        id: prior
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh api repos/itzme-work/Ploom/actions/artifacts/18357116503 --jq '.expired' | grep -qx false; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Signed 0.3.1 unavailable. Migration NOT tested."
+          fi
+      - name: Install over signed 0.3.1 and reopen the encrypted library
+        if: steps.prior.outputs.available == 'true'
         working-directory: apps/client
         env:
           GH_TOKEN: ${{ github.token }}
-          BASELINE_RUN: ${{ vars.PLOOM_020_BASELINE_RUN }}
         shell: pwsh
         run: |
-          if ($env:BASELINE_RUN -notmatch '^[0-9]+$') { throw "Invalid baseline" }
-          gh run download "$env:BASELINE_RUN" --repo itzme-work/Ploom -n verified-release -D "$env:RUNNER_TEMP/baseline"
-          if ($LASTEXITCODE) { throw 'Original signed baseline unavailable' }
-          if ((Get-FileHash "$env:RUNNER_TEMP/baseline/Ploom.exe").Hash -ne '91fbe9a8b922080c243c5f4bc69660a3cecd3cb86a81ddc45069e0be8ad534ef') { throw 'Incorrect signed baseline' }
+          gh run download 53028544822 --repo itzme-work/Ploom -n official-Windows -D "$env:RUNNER_TEMP/baseline"
+          if ($LASTEXITCODE) { throw 'Signed baseline download failed' }
+          if ((Get-FileHash "$env:RUNNER_TEMP/baseline/Ploom.exe").Hash -ne '8d8abad63341f6c3156589d50331a859e861436702055a9b1b87356c8269d494') { throw 'Incorrect signed baseline' }
           $dir = Join-Path $env:RUNNER_TEMP 'ploom-03-upgrade'
           $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $env:RUNNER_TEMP 'ploom-03-profile'
           $env:PLOOM_MIGRATE_LIBRARY = '1'
           $installer = (Get-ChildItem src-tauri/target/debug/bundle/nsis/*.exe).FullName
-          foreach ($stage in @(@('0.2.0',"$env:RUNNER_TEMP/baseline/Ploom.exe"),@('0.3.1',$installer))) {
+          foreach ($stage in @(@('0.3.1',"$env:RUNNER_TEMP/baseline/Ploom.exe"),@('0.3.2',$installer))) {
             $proc = Start-Process $stage[1] -ArgumentList "/S /D=$dir" -Wait -PassThru
             if ($proc.ExitCode) { throw 'Migration installer failed' }
-            node e2e/windows-update-pair.mjs "$dir/ploom.exe" $stage[0] '0.2.0'
+            node e2e/windows-update-pair.mjs "$dir/ploom.exe" $stage[0] '0.3.1'
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
       - name: Test installed Windows local proxy and process cleanup
@@ -251,7 +260,7 @@ jobs:
           # The driver is a runner-only fixture, outside the packaged application.
           if (Test-Path "$dir/engine/wintun.dll") { throw 'Installer unexpectedly distributed Wintun' }
           Copy-Item "$env:RUNNER_TEMP/wintun-overlay/wintun.dll" "$dir/engine/wintun.dll"
-          foreach ($mode in 'local','tun-path','system','core-crash','datagrams','reality','tray') {
+          foreach ($mode in 'local','tun-path','system','core-crash','datagrams','reality','tray','tun-ui') {
             $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $env:RUNNER_TEMP "proxy-$mode-profile"
             node e2e/windows-local.mjs "$dir/ploom.exe" $mode
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
