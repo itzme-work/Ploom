@@ -71,7 +71,7 @@ jobs:
             echo "$(basename "$apk") minSdk=$minimum targetSdk=$target" >> "$GITHUB_STEP_SUMMARY"
             test "$minimum" -eq 24
           done
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: android-arm64-debug
           path: ${{ runner.temp }}/deliver/Ploom-vpn-arm64-debug.apk
@@ -83,7 +83,7 @@ jobs:
           path: ${{ runner.temp }}/deliver
           retention-days: 7
           if-no-files-found: error
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: emulator-apk
           path: |
@@ -165,7 +165,7 @@ jobs:
             readelf -h "$RUNNER_TEMP/$library.so" | grep -E 'Machine: +ARM$'
           done
           cp "$apk" "$RUNNER_TEMP/Ploom-vpn-armv7-debug.apk"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: experimental-armv7-debug
           path: ${{ runner.temp }}/Ploom-vpn-armv7-debug.apk
@@ -256,7 +256,7 @@ jobs:
             node e2e/windows-local.mjs "$dir/ploom.exe" $mode
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: windows-x64-core-debug
           path: |
