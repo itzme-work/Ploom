@@ -1,9 +1,12 @@
 name: Foundation
 on:
   push:
-    branches-ignore: ['fix/signed-android-import']
+    branches: [main]
   pull_request:
   workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 defaults:
@@ -15,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: {node-version: 22}
+        with: {node-version: 22, cache: npm, cache-dependency-path: apps/client/package-lock.json}
       - run: npm ci
       - run: npm run build
       - run: npm run lint
@@ -23,7 +26,9 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npx playwright test
       - run: npm audit
+      - run: python3 ../../scripts/test-release-modes.py
   windows:
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
     permissions: {contents: read, actions: read}
     runs-on: windows-2022
     steps:
@@ -32,7 +37,7 @@ jobs:
         shell: powershell
         run: ../../scripts/windows/Test-Wizard.ps1
       - uses: actions/setup-node@v4
-        with: {node-version: 22}
+        with: {node-version: 22, cache: npm, cache-dependency-path: apps/client/package-lock.json}
       - run: npm ci
       - run: npm run build
       - run: cargo test --manifest-path src-tauri/Cargo.toml
@@ -61,11 +66,12 @@ jobs:
           path: apps/client/src-tauri/target/debug/bundle/nsis/*.exe
           if-no-files-found: error
   android:
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: {node-version: 22}
+        with: {node-version: 22, cache: npm, cache-dependency-path: apps/client/package-lock.json}
       - uses: actions/setup-java@v4
         with: {distribution: temurin, java-version: 17}
       - run: npm ci
@@ -91,6 +97,7 @@ jobs:
           path: apps/client/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
           if-no-files-found: error
   android-emulator:
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
     strategy:
       fail-fast: false
       matrix:
@@ -99,7 +106,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: {node-version: 22}
+        with: {node-version: 22, cache: npm, cache-dependency-path: apps/client/package-lock.json}
       - uses: actions/setup-java@v4
         with: {distribution: temurin, java-version: 17}
       - name: Check APK storage and length boundaries
@@ -130,6 +137,7 @@ jobs:
             adb shell settings put global http_proxy 127.0.0.1:18888
             bash ../../scripts/run-android-update-fixture.sh
   release-wizard:
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-22.04
     defaults:
       run:
@@ -168,7 +176,7 @@ jobs:
           name: ploom-windows-x64-debug
           path: test-windows
       - uses: actions/setup-node@v4
-        with: {node-version: 22}
+        with: {node-version: 22, cache: npm, cache-dependency-path: apps/client/package-lock.json}
       - run: npm ci --prefix apps/client
       - name: Exercise package verification with disposable test identity
         run: |

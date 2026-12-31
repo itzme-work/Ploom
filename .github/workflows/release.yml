@@ -91,6 +91,7 @@ jobs:
           if [[ "$RELEASE_VERSION" == 0.3.* ]]; then
             src="$RUNNER_TEMP/corresponding"
             bash ../../scripts/libbox/build.sh "$src" release
+            bash ../../scripts/strip-release-aar.sh "$src/libbox.aar"
             export PLOOM_LIBBOX_AAR="$src/libbox.aar"
             python ../../scripts/libbox/sbom.py "$src"
             python ../../scripts/libbox/notices.py "$src"
@@ -113,6 +114,7 @@ jobs:
         env:
           STORE: ${{ secrets.RELEASE_ANDROID_P12_BASE64 }}
           PASS: ${{ secrets.RELEASE_ANDROID_PASSWORD }}
+          CERT_DIGEST: ${{ vars.ANDROID_CERT_SHA256 }}
         run: |
           umask 077
           key=$(mktemp)
@@ -124,7 +126,8 @@ jobs:
           tools="$ANDROID_HOME/build-tools/36.0.0"
           "$tools/zipalign" -P 16 -f 4 "$apk" "$RUNNER_TEMP/aligned.apk"
           "$tools/apksigner" sign --ks "$key" --ks-pass env:PASS --out deliver/Ploom-arm64.apk "$RUNNER_TEMP/aligned.apk"
-          "$tools/apksigner" verify --verbose deliver/Ploom-arm64.apk
+          "$tools/apksigner" verify --verbose --print-certs deliver/Ploom-arm64.apk > "$RUNNER_TEMP/cert"
+          grep -Fxi "Signer #1 certificate SHA-256 digest: $CERT_DIGEST" "$RUNNER_TEMP/cert"
           "$tools/zipalign" -c -P 16 4 deliver/Ploom-arm64.apk
           python3 ../../scripts/check-arm64.py deliver/Ploom-arm64.apk
       - if: runner.os == 'Linux' && startsWith(matrix.version, '0.3.')
@@ -135,10 +138,17 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ inputs.mode == 'Build hotfix pair' && format('{0}-', matrix.version) || '' }}official-${{ runner.os }}
-          retention-days: 3
+          retention-days: 14
           path: |
             apps/client/deliver/*.apk
             apps/client/deliver/*.exe
+          if-no-files-found: error
+      - if: runner.os == 'Windows' || startsWith(matrix.version, '0.3.')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ inputs.mode == 'Build hotfix pair' && format('{0}-', matrix.version) || '' }}official-support-${{ runner.os }}
+          retention-days: 14
+          path: |
             apps/client/deliver/*.sig
             apps/client/deliver/*.tar.gz
             apps/client/deliver/*buildinfo.txt
@@ -219,7 +229,7 @@ jobs:
             ./scripts/windows/Test-CloudIcon.ps1 $installer "$dir/ploom.exe"
           }
   signed-connection:
-    if: startsWith(inputs.version, '0.3.') && inputs.mode != 'Build hotfix pair'
+    if: startsWith(inputs.version, '0.3.') && inputs.mode != 'Build hotfix pair' && (inputs.mode != 'Build only' || vars.PLOOM_020_BASELINE_RUN != '')
     needs: verify
     runs-on: ${{ matrix.os }}
     strategy:
@@ -312,7 +322,7 @@ jobs:
             exit 1
           fi
           flags=()
-          if [[ "$VERSION" == *-beta.* ]]; then flags+=(--prerelease); fi
+          if [[ "$VERSION" == 0.* || "$VERSION" == *-beta.* ]]; then flags+=(--prerelease); fi
           if [[ "$VERSION" == 0.3.* ]]; then test -s deliver/Ploom-source.tar.gz; flags+=(deliver/Ploom-source.tar.gz deliver/windows-core-buildinfo.txt); fi
           gh release create "$tag" --draft --target "$GITHUB_SHA" --title "Ploom $VERSION" --generate-notes "${flags[@]}" deliver/Ploom.exe deliver/Ploom.exe.sig deliver/Ploom-arm64.apk deliver/latest.json
           gh release edit "$tag" --draft=false
