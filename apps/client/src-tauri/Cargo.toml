@@ -46,7 +46,7 @@ version="2"
 version="0.15"
 
 [dev-dependencies]
-rcgen="0.13"
+rcgen="0.14"
 tokio-rustls={version="0.26", default-features=false, features=["ring","tls12"]}
 tokio={version="1",features=["macros","rt-multi-thread","io-util"]}
 
