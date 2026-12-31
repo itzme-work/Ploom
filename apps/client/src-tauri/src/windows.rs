@@ -10,7 +10,7 @@ pub async fn install_update(
     let key = option_env!("PLOOM_UPDATER_PUBLIC_KEY").ok_or("Release signing is not configured")?;
     let version = semver::Version::parse(&expected).map_err(|_| "Invalid release version")?;
     if !matches!(channel.as_str(), "Stable" | "Beta")
-        || (channel == "Stable" && !version.pre.is_empty())
+        || (channel == "Stable" && (version.major == 0 || !version.pre.is_empty()))
         || !version.build.is_empty()
     {
         return Err("Invalid release channel or version".into());

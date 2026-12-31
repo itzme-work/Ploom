@@ -16,3 +16,19 @@ dialog::backdrop{background:#0008}
  .library-layout>h1,.library-layout>section:first-of-type{grid-column:1/-1}
  .library-layout>section{margin-bottom:0}
 }
+.page-heading{display:flex;align-items:center;justify-content:space-between;gap:1rem}
+.page-heading button{display:grid;place-items:center;min-width:46px;min-height:46px}
+dialog{color:CanvasText;background:Canvas;border:1px solid GrayText;border-radius:1.25rem;width:min(24rem,92vw);padding:1rem;max-height:85dvh}
+dialog::backdrop{background:#080b214d}
+dialog>button{display:block;width:100%;text-align:start;min-height:46px;margin-top:.4rem}
+dialog form{text-align:end}
+[data-style=ASCII] dialog{border:double 4px;border-radius:0}
+[data-style=Fluent] dialog{border-radius:.5rem}
+[data-style="Liquid Glass"][data-clear=On][data-effects=High] dialog{background:color-mix(in srgb,Canvas 90%,transparent);backdrop-filter:blur(10px)}
+label[hidden]{display:none}
+#import-url,#import-manual{scroll-margin-block:5rem}
+.power[data-state="tunnel-open"],.power[data-state="local-process"]{outline:4px double currentColor;outline-offset:-.5em}
+.power[data-state=error],.power[data-state=revoked]{background:#a22432}
+@media(prefers-reduced-motion:no-preference){[data-motion=On]:not([data-style=ASCII]) .power[data-state=starting]{animation:waiting 1s ease-in-out infinite alternate}}
+@keyframes waiting{to{transform:scale(.94)}}
+fieldset{min-inline-size:0}

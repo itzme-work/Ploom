@@ -7,19 +7,40 @@ import {
 	Server,
 	Settings,
 	ChartLine,
-	Power,
+	Cloud,
+	Plus,
 } from "lucide-react";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import semver from "semver";
 import { choices, useSettings } from "./store";
-import { checkRelease, current } from "./releases";
+import { checkRelease, current, type Release } from "./releases";
 import "./style.css";
 import { Subscriptions, Servers, download } from "./subscriptions/Screens";
 import { usage } from "./subscriptions/library";
 import { getCurrent, onOpenUrl } from "@tauri-apps/plugin-deep-link";
 import { startLibrary, useLibrary } from "./subscriptions/manager";
 function App() {
+	const [searchSettings, setSearchSettings] = useState("");
+	const [history, setHistory] = useState<Release[]>([]);
+	const [subFilter, setSubFilter] = useState("");
+	const menu = useRef<HTMLDialogElement>(null);
+	function openImport(key: string) {
+		menu.current?.close();
+		nav(1);
+		requestAnimationFrame(() => {
+			const element = document.getElementById(
+				"import-" + (key === "image" ? "file" : key),
+			);
+			if (!element) return;
+			element.scrollIntoView({ block: "center" });
+			if (element instanceof HTMLInputElement && element.type === "file")
+				element.accept =
+					key === "image" ? "image/png,image/jpeg,image/webp" : "";
+			if (key === "url" || key === "manual") element.focus();
+			else element.click();
+		});
+	}
 	const library = useLibrary((s) => s.data);
 	const selectedSub = library.subscriptions.find(
 		(s) => s.enabled && s.entries.some((e) => e.id === library.selected),
@@ -76,10 +97,15 @@ function App() {
 					if (alive) setTunnel("unavailable");
 				});
 		void poll();
-		const id = setInterval(poll, 1500);
+		const onVisible = () => {
+			if (!document.hidden) void poll();
+		};
+		document.addEventListener("visibilitychange", onVisible);
+		const id = setInterval(onVisible, 1500);
 		return () => {
 			alive = false;
 			clearInterval(id);
+			document.removeEventListener("visibilitychange", onVisible);
 		};
 	}, [android, windows]);
 	const connectFromTray = useRef(() => {});
@@ -192,7 +218,7 @@ function App() {
 		show(t("Проверка обновлений…", "Checking for updates…"));
 		offer("");
 		try {
-			const r = await checkRelease(p.channel === "Beta");
+			const r = await checkRelease(p.channel === "Beta", setHistory);
 			if (r && semver.gt(r.version, current)) offer(r.version);
 			localStorage.setItem("ploom.lastCheck", new Date().toISOString());
 			show(
@@ -200,7 +226,12 @@ function App() {
 					? t("Релизов пока нет", "No published releases")
 					: semver.gt(r.version, current)
 						? r.version + " · " + r.notes
-						: t("Установлена последняя версия Ploom", "Ploom is up to date"),
+						: semver.lt(r.version, current)
+							? t(
+									"Установленная версия новее опубликованной",
+									"Installed version is newer than the published release",
+								)
+							: t("Установлена последняя версия Ploom", "Ploom is up to date"),
 			);
 		} catch {
 			show(t("Не удалось проверить обновления", "Update check failed"));
@@ -355,7 +386,37 @@ function App() {
 			<article
 				className={page === 1 || page === 2 ? "library-layout" : undefined}
 			>
-				<h1>{pages[page]}</h1>
+				<div className="page-heading">
+					<h1>{pages[page]}</h1>
+					<button
+						aria-label={t("Добавить подписку", "Add subscription")}
+						onClick={() => menu.current?.showModal()}
+					>
+						<Plus />
+					</button>
+				</div>
+				<dialog
+					ref={menu}
+					aria-label={t("Добавить подписку", "Add subscription")}
+				>
+					<form method="dialog">
+						<button>{t("Закрыть", "Close")}</button>
+					</form>
+					{[
+						["paste", t("Из буфера обмена", "From clipboard")],
+						["url", t("По ссылке", "From URL")],
+						...(android
+							? [["camera", t("Сканировать QR-код", "Scan QR code")]]
+							: []),
+						["image", t("QR-код из изображения", "QR image")],
+						["file", t("Из файла", "From file")],
+						["manual", t("Вручную", "Manually")],
+					].map(([key, label]) => (
+						<button key={key} onClick={() => openImport(key)}>
+							{label}
+						</button>
+					))}
+				</dialog>
 				{page === 0 ? (
 					<>
 						<section className="hero">
@@ -384,6 +445,7 @@ function App() {
 							)}
 							<button
 								className="power"
+								data-state={requesting ? "starting" : tunnel}
 								aria-label={
 									tunnel === "tunnel-open" || tunnel === "local-process"
 										? t("Отключить", "Disconnect")
@@ -392,7 +454,7 @@ function App() {
 								disabled={requesting}
 								onClick={() => void toggleTunnel()}
 							>
-								<Power size={46} />
+								<Cloud size={54} />
 							</button>
 							<h2>
 								{requesting
@@ -533,6 +595,16 @@ function App() {
 								</button>
 							))}
 						</div>
+						{library.subscriptions.length ? (
+							<Servers ru={ru} />
+						) : (
+							<p>
+								{t(
+									"Добавьте подписку кнопкой +",
+									"Use + to add your first subscription",
+								)}
+							</p>
+						)}
 					</>
 				) : page === 4 ? (
 					<section>
@@ -601,48 +673,123 @@ function App() {
 					<Subscriptions
 						ru={ru}
 						incoming={incoming}
+						openServers={(id) => {
+							setSubFilter(id);
+							nav(2);
+						}}
 						consumed={() => setIncoming("")}
 					/>
 				) : page === 2 ? (
-					<Servers ru={ru} />
+					<Servers ru={ru} initialSub={subFilter} />
 				) : (
 					<>
 						<section>
-							{(Object.keys(choices) as (keyof typeof choices)[]).map((k, i) =>
-								!windows &&
-								(k === "minimizeToTray" ||
-									k === "backgroundSubscriptions") ? null : (
-									<label key={k}>
-										<span id={`label-${k}`}>
-											{ru
-												? labels[i]
-												: k === "minimizeToTray"
-													? "Minimize to tray on close"
-													: k === "backgroundSubscriptions"
-														? "Refresh subscriptions in background"
-														: k}
-										</span>
-										<select
-											aria-labelledby={`label-${k}`}
-											disabled={k === "channel" && busy}
-											value={p[k]}
-											onChange={(e) => {
-												if (k === "channel") {
-													offer("");
-													show("");
-												}
-												set(k, e.target.value);
-											}}
-										>
-											{choices[k].map((v) => (
-												<option key={v} value={v}>
-													{ru ? (values[v] ?? v) : v}
-												</option>
-											))}
-										</select>
-									</label>
-								),
-							)}
+							<input
+								type="search"
+								placeholder={t("Поиск настроек", "Search settings")}
+								aria-label={t("Поиск настроек", "Search settings")}
+								value={searchSettings}
+								onChange={(e) => setSearchSettings(e.target.value)}
+							/>
+							{(
+								[
+									[
+										t("Внешний вид", "Appearance"),
+										[
+											"style",
+											"mode",
+											"accent",
+											"scale",
+											"font",
+											"effects",
+											"transparency",
+											"motion",
+										],
+									],
+									[
+										t("Приложение", "Application"),
+										["language", "minimizeToTray"],
+									],
+									[
+										t("Уведомления", "Notifications"),
+										["sound", "volume", "soundset"],
+									],
+									[t("Подписки", "Subscriptions"), ["backgroundSubscriptions"]],
+									[t("Обновления", "Updates"), ["channel", "automatic"]],
+								] as [string, (keyof typeof choices)[]][]
+							).map(([title, keys]) => {
+								const visible = keys.filter(
+									(k) =>
+										(windows ||
+											!["minimizeToTray", "backgroundSubscriptions"].includes(
+												k,
+											)) &&
+										[
+											title,
+											k,
+											labels[Object.keys(choices).indexOf(k)],
+											p[k],
+											values[p[k]],
+										]
+											.join(" ")
+											.toLowerCase()
+											.includes(searchSettings.trim().toLowerCase()),
+								);
+								return (
+									visible.length > 0 && (
+										<fieldset key={title}>
+											<legend>{title}</legend>
+											{visible.map((k) => {
+												const i = Object.keys(choices).indexOf(k);
+												return (
+													<label key={k}>
+														<span id={`label-${k}`}>
+															{ru
+																? labels[i]
+																: k === "minimizeToTray"
+																	? "Minimize to tray on close"
+																	: k === "backgroundSubscriptions"
+																		? "Refresh subscriptions in background"
+																		: k}
+														</span>
+														<select
+															aria-labelledby={`label-${k}`}
+															disabled={k === "channel" && busy}
+															value={p[k]}
+															onChange={(e) => {
+																if (k === "channel") {
+																	setHistory([]);
+																	offer("");
+																	show("");
+																}
+																set(k, e.target.value);
+															}}
+														>
+															{choices[k].map((v) => (
+																<option key={v} value={v}>
+																	{ru ? (values[v] ?? v) : v}
+																</option>
+															))}
+														</select>
+													</label>
+												);
+											})}
+										</fieldset>
+									)
+								);
+							})}
+							<button onClick={() => nav(0)}>
+								{t("Подключение", "Connection")}
+							</button>
+							<button onClick={() => nav(2)}>
+								{t("DNS и сеть", "DNS and network")}
+							</button>
+							<button onClick={() => nav(1)}>
+								{t(
+									"Подписки · безопасность и резервные копии",
+									"Subscriptions · security and backups",
+								)}
+							</button>
 						</section>
 						<section>
 							<h2>{t("Обновления", "Updates")}</h2>
@@ -825,7 +972,27 @@ function App() {
 								</button>
 							)}
 							<details>
-								<summary>{t("Что нового", "What’s new")}</summary>
+								<summary>{t("История обновлений", "Update history")}</summary>
+								{history.length === 0 && (
+									<p>
+										{t(
+											"Проверьте обновления для выбранного канала.",
+											"Check for updates on this channel.",
+										)}
+									</p>
+								)}
+								{history.map((r) => (
+									<section key={r.version}>
+										<strong>
+											{r.version}{" "}
+											{r.date && new Date(r.date).toLocaleDateString()}
+										</strong>
+										<p>{r.notes}</p>
+									</section>
+								))}
+							</details>
+							<details>
+								<summary>{t("О приложении", "About Ploom")}</summary>
 								{current} · Ploom · Apache-2.0 / GPL-3.0-or-later
 							</details>
 						</section>

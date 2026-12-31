@@ -13,6 +13,6 @@ it('offers the public v0.1.1 preview only to Beta and ignores drafts',async()=>{
   {tag_name:'v0.1.0',draft:false,prerelease:false,body:''}
  ]
  vi.stubGlobal('fetch',async()=>Response.json(rows))
- expect((await checkRelease(false))?.version).toBe('0.1.0')
+ expect(await checkRelease(false)).toBeNull()
  expect((await checkRelease(true))?.version).toBe('0.1.1')
 })

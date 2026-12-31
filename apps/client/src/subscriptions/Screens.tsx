@@ -58,8 +58,13 @@ async function qr(file: File) {
 export function Subscriptions({
 	ru,
 	incoming,
+	openServers,
 	consumed,
-}: Props & { incoming: string; consumed: () => void }) {
+}: Props & {
+	incoming: string;
+	openServers: (id: string) => void;
+	consumed: () => void;
+}) {
 	const t = (r: string, e: string) => (ru ? r : e);
 	const { ask, prompt } = useConfirmation(ru);
 	const { data, unlocked, error } = useLibrary();
@@ -90,6 +95,10 @@ export function Subscriptions({
 		try {
 			await f();
 		} catch (error) {
+			if (String(error) === "Error: empty")
+				return status(t("Буфер обмена пуст", "Clipboard is empty"));
+			if (String(error) === "Error: url")
+				return status(t("Нужна ссылка HTTPS", "Enter an HTTPS URL"));
 			if (String(error) === "Error: duplicate") {
 				status(
 					t("Эта подписка уже добавлена", "This subscription already exists"),
@@ -111,7 +120,12 @@ export function Subscriptions({
 			const s = d.subscriptions.find((x) => x.id === id);
 			if (s) fn(s);
 		});
-	const inspect = async (input: string, remote: string) => {
+	const inspect = async (input: string, remote: string, quick = false) => {
+		remote = remote.trim();
+		if (remote && data.subscriptions.some((sub) => sub.url === remote))
+			throw Error("duplicate");
+		if (remote && !/^https:\/\/[^\s]+$/i.test(remote)) throw Error("url");
+		setUrl(remote);
 		setPreview(undefined);
 		const f = remote ? await fetchFeed(remote) : undefined,
 			p = await parse(f?.text ?? input);
@@ -130,14 +144,115 @@ export function Subscriptions({
 				title = "";
 			}
 		}
-		if (!name)
-			setName(title?.slice(0, 256) || (remote ? new URL(remote).hostname : ""));
+		const resolvedName =
+			name.trim() ||
+			title?.slice(0, 256) ||
+			(remote ? new URL(remote).hostname : "");
+		setName(resolvedName);
+		if (
+			quick &&
+			unlocked &&
+			p.servers.length &&
+			!p.invalid &&
+			!p.duplicates &&
+			!["WireGuard", "Clash/Mihomo", "Xray JSON", "sing-box JSON"].includes(
+				p.format,
+			)
+		) {
+			await saveImport(p, f, remote, resolvedName, input, false);
+		}
 	};
 	const clear = () => {
 		setFullProfile(false);
 		setPreview(undefined);
 		setFeed(undefined);
 	};
+	async function saveImport(
+		preview: Preview,
+		feed: Feed | undefined,
+		url: string,
+		name: string,
+		text: string,
+		fullProfile: boolean,
+		selection?: Set<number>,
+	) {
+		const entries = reconcile(
+			[],
+			preview.servers.filter((_, i) => !selection || selection.has(i)),
+		);
+		await change((d) => {
+			if (
+				d.subscriptions.some((s) =>
+					url
+						? s.url === url
+						: !s.url &&
+							s.entries.length === entries.length &&
+							s.entries.every((entry, i) => entry.raw === entries[i].raw),
+				)
+			)
+				throw Error("duplicate");
+
+			d.subscriptions.push({
+				id: newEntryId(),
+				entries,
+				name: name.trim() || t("Локальная подписка", "Local subscription"),
+				url,
+				enabled: true,
+				interval: 0,
+				updated: Date.now(),
+				profile: fullProfile
+					? {
+							format: preview.format,
+							source: feed?.text ?? text,
+						}
+					: undefined,
+				etag: feed?.etag,
+				modified: feed?.modified,
+				traffic: feed?.traffic ?? "",
+				site: feed?.site ?? "",
+			});
+		});
+		clear();
+		setUrl("");
+		setText("");
+		setName("");
+		status(t("Добавлено серверов: ", "Servers added: ") + entries.length);
+	}
+	async function accept(content: string) {
+		const value = content.trim();
+		if (!value) throw Error("empty");
+		const candidate = /^https:\/\/\S+$/i.test(value)
+			? new URL(value)
+			: undefined;
+		const remote =
+			candidate &&
+			!candidate.username &&
+			!candidate.password &&
+			!candidate.hash &&
+			(candidate.pathname !== "/" || candidate.search);
+		if (
+			candidate &&
+			!remote &&
+			!candidate.username &&
+			!candidate.password &&
+			!candidate.hash &&
+			(await ask(
+				t(
+					"Загрузить как подписку? Отмена откроет предпросмотр прокси.",
+					"Fetch as subscription? Cancel to preview as proxy.",
+				),
+			))
+		) {
+			setText("");
+			return inspect("", value, true);
+		}
+		setText(remote ? "" : value);
+		await inspect(
+			remote ? "" : value,
+			remote ? value : "",
+			!!remote || !candidate || !!candidate.username,
+		);
+	}
 	return (
 		<>
 			{prompt}
@@ -176,11 +291,13 @@ export function Subscriptions({
 					<label>
 						{t("Ссылка подписки", "Subscription URL")}
 						<input
+							id="import-url"
 							type="password"
 							autoComplete="off"
 							value={url}
 							onChange={(e) => {
 								setUrl(e.target.value);
+								setText("");
 								clear();
 							}}
 						/>
@@ -188,6 +305,7 @@ export function Subscriptions({
 					<label>
 						{t("Конфигурации", "Configurations")}
 						<textarea
+							id="import-manual"
 							aria-label={t("Конфигурации", "Configurations")}
 							spellCheck={false}
 							value={text}
@@ -199,18 +317,13 @@ export function Subscriptions({
 						/>
 					</label>
 					<button
+						id="import-paste"
 						onClick={() =>
 							run(async () => {
 								const content = await (isTauri()
 									? readText()
 									: navigator.clipboard.readText());
-								clear();
-								if (/^https:\/\/\S+$/.test(content.trim()))
-									setUrl(content.trim());
-								else {
-									setText(content);
-									setUrl("");
-								}
+								await accept(content);
 							})
 						}
 					>
@@ -218,20 +331,14 @@ export function Subscriptions({
 					</button>
 					{isTauri() && /Android/.test(navigator.userAgent) && (
 						<button
+							id="import-camera"
 							onClick={() =>
 								run(async () => {
 									const { text: code } = await invoke<{ text: string }>(
 										"scan_qr",
 									);
 									if (!code) return;
-									clear();
-									if (/^https:\/\/\S+$/.test(code.trim())) {
-										setText("");
-										setUrl(code.trim());
-									} else {
-										setUrl("");
-										setText(code);
-									}
+									await accept(code);
 								})
 							}
 						>
@@ -241,26 +348,27 @@ export function Subscriptions({
 					<label>
 						{t("Файл или изображение QR", "File or QR image")}
 						<input
+							id="import-file"
 							type="file"
 							onChange={(e) => {
 								const f = e.target.files?.[0];
+								e.target.value = "";
 								if (f)
 									void run(async () => {
 										if (f.size > MAX_BYTES) throw Error();
 										const image = raster(new Uint8Array(await f.arrayBuffer()));
 										const content = image ? await qr(f) : await f.text();
-										clear();
-										if (image && /^https:\/\/\S+$/.test(content.trim())) {
-											setUrl(content.trim());
-											setText("");
-										} else {
-											setText(content);
-											setUrl("");
-										}
+										await accept(content);
 									});
 							}}
 						/>
 					</label>
+					<button
+						disabled={!unlocked || !(text.trim() || url.trim())}
+						onClick={() => run(() => inspect(text, url, true))}
+					>
+						{t("Добавить", "Add")}
+					</button>
 					<button onClick={() => run(() => inspect(text, url))}>
 						{t("Предпросмотр", "Preview")}
 					</button>
@@ -340,40 +448,15 @@ export function Subscriptions({
 								disabled={!unlocked || !selected.size}
 								onClick={() =>
 									run(async () => {
-										const entries = reconcile(
-											[],
-											preview.servers.filter((_, i) => selected.has(i)),
+										await saveImport(
+											preview,
+											feed,
+											url,
+											name,
+											text,
+											fullProfile,
+											selected,
 										);
-										await change((d) => {
-											if (url && d.subscriptions.some((s) => s.url === url))
-												throw Error("duplicate");
-
-											d.subscriptions.push({
-												id: newEntryId(),
-												entries,
-												name:
-													name.trim() ||
-													t("Локальная подписка", "Local subscription"),
-												url,
-												enabled: true,
-												interval: 0,
-												updated: Date.now(),
-												profile: fullProfile
-													? {
-															format: preview.format,
-															source: feed?.text ?? text,
-														}
-													: undefined,
-												etag: feed?.etag,
-												modified: feed?.modified,
-												traffic: feed?.traffic ?? "",
-												site: feed?.site ?? "",
-											});
-										});
-										clear();
-										setUrl("");
-										setText("");
-										setName("");
 									})
 								}
 							>
@@ -421,6 +504,12 @@ export function Subscriptions({
 				return (
 					<section key={s.id}>
 						<h2>{s.name}</h2>
+						<button disabled={!s.enabled} onClick={() => openServers(s.id)}>
+							{t(
+								"Серверы · сортировка и задержка",
+								"Servers · sort and test latency",
+							)}
+						</button>
 						<p>
 							{s.entries.length} ·{" "}
 							{s.enabled
@@ -710,13 +799,16 @@ export function Subscriptions({
 		</>
 	);
 }
-export function Servers({ ru }: Props) {
+export function Servers({
+	ru,
+	initialSub = "",
+}: Props & { initialSub?: string }) {
 	const t = (r: string, e: string) => (ru ? r : e);
 	const { ask, prompt } = useConfirmation(ru);
 	const { data } = useLibrary(),
 		[query, search] = useState(""),
 		[protocol, filter] = useState(""),
-		[subId, group] = useState(""),
+		[subId, group] = useState(initialSub),
 		[country, region] = useState(""),
 		[fav, favorites] = useState(false),
 		[availability, available] = useState(""),
@@ -1181,9 +1273,7 @@ export function Servers({ ru }: Props) {
 											updated: Date.now(),
 											site: "",
 											traffic: "",
-											entries: [
-												{ ...e, id: newEntryId(), added: Date.now() },
-											],
+											entries: [{ ...e, id: newEntryId(), added: Date.now() }],
 										});
 									}),
 								)
