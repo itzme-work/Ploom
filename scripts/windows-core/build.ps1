@@ -15,7 +15,7 @@ Invoke-WebRequest 'https://www.wintun.net/builds/wintun-0.14.1.zip' -OutFile $wi
 $overlay = Join-Path $env:RUNNER_TEMP 'wintun-overlay'
 python "$env:GITHUB_WORKSPACE/scripts/windows-core/prepare.py" $module $wintun $overlay $overlay
 if ($LASTEXITCODE) { throw 'Wintun verification failed' }
-go build -mod=vendor -overlay "$overlay/overlay.json" -trimpath -buildvcs=false -tags 'with_quic,with_wireguard,with_utls,with_gvisor,badlinkname,tfogo_checklinkname0' -ldflags '-checklinkname=0 -X github.com/sagernet/sing-box/constant.Version=1.14.4' -o "$engine/sing-box.exe" ./cmd/sing-box
+go build -mod=vendor -overlay "$overlay/overlay.json" -trimpath -buildvcs=false -tags 'with_quic,with_wireguard,with_utls,with_gvisor,badlinkname,tfogo_checklinkname0' -ldflags '-s -w -checklinkname=0 -X github.com/sagernet/sing-box/constant.Version=1.14.4' -o "$engine/sing-box.exe" ./cmd/sing-box
 if ($LASTEXITCODE) { throw 'Core build failed' }
 python -c "import pathlib,sys; p=pathlib.Path(sys.argv[1]); sys.exit((p/'wintun.dll').exists() or (pathlib.Path(sys.argv[2])/'wintun.dll').read_bytes() in (p/'sing-box.exe').read_bytes())" $engine.FullName $overlay
 if ($LASTEXITCODE) { throw 'Unexpected embedded Wintun binary' }

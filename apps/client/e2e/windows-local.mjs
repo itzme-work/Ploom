@@ -86,7 +86,7 @@ try {
     }),'UI:',await page.locator('main').innerText());throw error
   }
   await confirm.click()
-  const heading=page.getByRole('heading',{name:/Local proxy.*127\.0\.0\.1/})
+  const heading=page.getByRole('heading',{name:system?/System proxy.*127\.0\.0\.1/:/Local proxy.*127\.0\.0\.1/})
   await expect(heading).toBeVisible()
   const port=Number((await heading.innerText()).split(':').at(-1))
   if(process.argv[3]==='tray'){

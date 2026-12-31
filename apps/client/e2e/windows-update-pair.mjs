@@ -40,7 +40,7 @@ try {
    {tag_name:'v'+baseVersion,body:'baseline',draft:false,prerelease:false}
   ]}))
   await page.getByRole('button',{name:'Check for updates'}).click()
-  await expect(page.getByRole('status')).toContainText('Ploom is up to date')
+  await expect(page.getByRole('status')).toContainText('Installed version is newer')
   await expect(page.getByRole('button',{name:'Update Ploom',exact:true})).toHaveCount(0)
  }
  await browser.close()

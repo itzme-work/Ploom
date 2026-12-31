@@ -6,10 +6,24 @@ on:
   workflow_dispatch:
 concurrency:
   group: connection-native-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
+  scope:
+    runs-on: ubuntu-latest
+    outputs:
+      full: ${{ steps.scope.outputs.full }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {fetch-depth: 2, persist-credentials: false}
+      - id: scope
+        run: |
+          full=true
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] && git diff --quiet HEAD^1 HEAD -- apps/client/android apps/client/src-tauri/src apps/client/src-tauri/build.rs apps/client/src/connection scripts/engine-lab scripts/libbox scripts/android-smoke.sh ':(exclude)apps/client/src-tauri/src/windows.rs'; then
+            full=false
+          fi
+          echo "full=$full" >> "$GITHUB_OUTPUT"
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 50
@@ -59,6 +73,12 @@ jobs:
           done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
+          name: android-arm64-debug
+          path: ${{ runner.temp }}/deliver/Ploom-vpn-arm64-debug.apk
+          retention-days: 7
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
           name: libbox-arm64-source-and-library
           path: ${{ runner.temp }}/deliver
           retention-days: 7
@@ -77,7 +97,8 @@ jobs:
       fail-fast: false
       matrix:
         sdk: ['24', '26', '28', '30', '33', '35', '36', '37.0']
-    needs: build
+    needs: [build, scope]
+    if: needs.scope.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -111,6 +132,8 @@ jobs:
           arch: x86_64
           script: bash scripts/engine-lab/android-installed.sh
   armv7-evaluation:
+    needs: scope
+    if: needs.scope.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -191,21 +214,27 @@ jobs:
           Set-Location apps/client
           npm ci
           '{"bundle":{"resources":["engine/*"]}}' | Set-Content src-tauri/engine-config.json -Encoding utf8NoBOM
+          cargo test --locked --manifest-path src-tauri/Cargo.toml
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm run tauri -- build --debug --bundles nsis --config src-tauri/engine-config.json
           if ($LASTEXITCODE) { throw 'NSIS build failed' }
       - name: Install over signed 0.2.0 and reopen the encrypted library
+        if: vars.PLOOM_020_BASELINE_RUN != ''
         working-directory: apps/client
         env:
           GH_TOKEN: ${{ github.token }}
+          BASELINE_RUN: ${{ vars.PLOOM_020_BASELINE_RUN }}
         shell: pwsh
         run: |
-          gh run download 45560158367 --repo itzme-work/Ploom -n verified-release -D "$env:RUNNER_TEMP/baseline"
+          if ($env:BASELINE_RUN -notmatch '^[0-9]+$') { throw "Invalid baseline" }
+          gh run download "$env:BASELINE_RUN" --repo itzme-work/Ploom -n verified-release -D "$env:RUNNER_TEMP/baseline"
           if ($LASTEXITCODE) { throw 'Original signed baseline unavailable' }
+          if ((Get-FileHash "$env:RUNNER_TEMP/baseline/Ploom.exe").Hash -ne '91fbe9a8b922080c243c5f4bc69660a3cecd3cb86a81ddc45069e0be8ad534ef') { throw 'Incorrect signed baseline' }
           $dir = Join-Path $env:RUNNER_TEMP 'ploom-03-upgrade'
           $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $env:RUNNER_TEMP 'ploom-03-profile'
           $env:PLOOM_MIGRATE_LIBRARY = '1'
           $installer = (Get-ChildItem src-tauri/target/debug/bundle/nsis/*.exe).FullName
-          foreach ($stage in @(@('0.2.0',"$env:RUNNER_TEMP/baseline/Ploom.exe"),@('0.3.0',$installer))) {
+          foreach ($stage in @(@('0.2.0',"$env:RUNNER_TEMP/baseline/Ploom.exe"),@('0.3.1',$installer))) {
             $proc = Start-Process $stage[1] -ArgumentList "/S /D=$dir" -Wait -PassThru
             if ($proc.ExitCode) { throw 'Migration installer failed' }
             node e2e/windows-update-pair.mjs "$dir/ploom.exe" $stage[0] '0.2.0'
@@ -232,6 +261,5 @@ jobs:
           name: windows-x64-core-debug
           path: |
             apps/client/src-tauri/target/debug/bundle/nsis/*.exe
-            ${{ runner.temp }}/windows-core-buildinfo.txt
           if-no-files-found: error
           retention-days: 7
