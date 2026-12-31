@@ -63,7 +63,22 @@ function App() {
 	const [downloading, setDownloading] = useState(false);
 	const android = isTauri() && /Android/.test(navigator.userAgent);
 	const [tunnel, setTunnel] = useState("idle");
-	const [systemProxy, setSystemProxy] = useState(false);
+	const systemProxy = p.windowsMode === "System Proxy";
+	const tunMode = p.windowsMode === "VPN / TUN";
+	const [elapsed, setElapsed] = useState<number>();
+	const [retry, setRetry] = useState(0);
+	const [online, setOnline] = useState(navigator.onLine);
+	const intended = useRef("");
+	const [generation, refreshState] = useState(0);
+	useEffect(() => {
+		const update = () => setOnline(navigator.onLine);
+		window.addEventListener("online", update);
+		window.addEventListener("offline", update);
+		return () => {
+			window.removeEventListener("online", update);
+			window.removeEventListener("offline", update);
+		};
+	}, []);
 	const [totals, setTotals] = useState<number[]>();
 	const [traffic, setTraffic] = useState<number[]>();
 	const [proxyPort, setProxyPort] = useState<number>();
@@ -81,36 +96,98 @@ function App() {
 	useEffect(() => {
 		if (!android && !windows) return;
 		let alive = true;
-		const poll = () =>
-			invoke<{
+		let pending = false;
+		const poll = async () => {
+			if (pending || document.hidden) return;
+			pending = true;
+			await invoke<{
 				state: string;
 				port?: number;
+				elapsed?: number;
 				traffic?: number[];
 				notificationPermissionMissing?: boolean;
 			}>(android ? "tunnel_state" : "proxy_state")
-				.then(({ state, port, traffic, notificationPermissionMissing }) => {
-					if (alive) {
-						setTunnel(state);
-						setProxyPort(port);
-						setTraffic(traffic);
-						setNotificationMissing(notificationPermissionMissing === true);
-					}
-				})
+				.then(
+					({
+						state,
+						port,
+						elapsed,
+						traffic,
+						notificationPermissionMissing,
+					}) => {
+						if (alive) {
+							if (state === "idle" && stopping && online) intended.current = "";
+							setTunnel(state);
+							setElapsed(elapsed);
+							setProxyPort(port);
+							setTraffic(traffic);
+							setNotificationMissing(notificationPermissionMissing === true);
+						}
+					},
+				)
 				.catch(() => {
 					if (alive) setTunnel("unavailable");
 				});
-		void poll();
-		const onVisible = () => {
-			if (!document.hidden) void poll();
+			pending = false;
 		};
-		document.addEventListener("visibilitychange", onVisible);
-		const id = setInterval(onVisible, 1500);
+		void poll();
+		document.addEventListener("visibilitychange", poll);
+		const id =
+			stopping ||
+			requesting ||
+			(generation > 0 && intended.current && retry < 3 && p.reconnect === "On")
+				? setInterval(poll, 1500)
+				: undefined;
 		return () => {
 			alive = false;
 			clearInterval(id);
-			document.removeEventListener("visibilitychange", onVisible);
+			document.removeEventListener("visibilitychange", poll);
 		};
-	}, [android, windows]);
+	}, [
+		android,
+		windows,
+		generation,
+		stopping,
+		requesting,
+		retry,
+		online,
+		p.reconnect,
+	]);
+	const retryAction = useRef(() => {});
+	retryAction.current = () => void toggleTunnel(true);
+	useEffect(() => {
+		if (
+			p.reconnect !== "On" ||
+			!online ||
+			requesting ||
+			stopping ||
+			retry >= 3 ||
+			!intended.current ||
+			intended.current !== selectedServer?.id ||
+			!["idle", "error"].includes(tunnel) ||
+			(windows && tunMode)
+		)
+			return;
+		const timer = setTimeout(
+			() => {
+				setRetry((n) => n + 1);
+				retryAction.current();
+			},
+			2000 * 2 ** retry,
+		);
+		return () => clearTimeout(timer);
+	}, [
+		p.reconnect,
+		online,
+		requesting,
+		stopping,
+		retry,
+		selectedServer?.id,
+		tunnel,
+		windows,
+		tunMode,
+		generation,
+	]);
 	const connectFromTray = useRef(() => {});
 	useEffect(() => {
 		connectFromTray.current = () => {
@@ -143,7 +220,7 @@ function App() {
 		};
 	}, [windows]);
 
-	async function toggleTunnel() {
+	async function toggleTunnel(automatic = false) {
 		if (!android && !windows) {
 			msg(
 				t(
@@ -166,19 +243,38 @@ function App() {
 			);
 			return;
 		}
+		if (!automatic) setRetry(0);
+		if (
+			!stopping &&
+			windows &&
+			tunMode &&
+			!(await confirmLan(
+				t(
+					"Включить VPN для всей системы? Ploom загрузит Wintun 0.14.1 с wintun.net при первом запуске и запросит права администратора только для службы TUN. См. условия Wintun в папке engine.",
+					"Route system traffic through VPN? Ploom downloads Wintun 0.14.1 from wintun.net on first use and requests elevation only for the TUN helper. See Wintun terms in engine.",
+				),
+			))
+		)
+			return;
+		intended.current = stopping ? "" : (selectedServer?.id ?? "");
 		request(true);
 		try {
-			if (tunnel === "local-process") await invoke("proxy_stop");
+			if (windows && stopping) await invoke("proxy_stop");
 			else if (tunnel === "tunnel-open" || tunnel === "starting")
 				await invoke("tunnel_stop");
 			else {
 				const command = android ? "tunnel_start" : "proxy_start";
 				const raw = selectedServer?.raw;
 				try {
-					await invoke(command, { raw, system: systemProxy });
+					await invoke(command, {
+						raw,
+						system: systemProxy,
+						tun: windows && tunMode,
+					});
 				} catch (error) {
 					const required = String(error);
 					if (!required.startsWith("lan:")) throw error;
+					intended.current = "";
 					const endpoint = required.slice(4);
 					if (
 						await confirmLan(
@@ -193,6 +289,7 @@ function App() {
 						await invoke(command, {
 							raw,
 							system: systemProxy,
+							tun: windows && tunMode,
 							lanEndpoint: endpoint,
 						});
 				}
@@ -200,6 +297,30 @@ function App() {
 			msg("");
 		} catch (reason) {
 			const code = String(reason);
+			if (code !== "dns" && code !== "network") intended.current = "";
+			if (code === "conflict")
+				return msg(
+					t(
+						"Интерфейс PloomVPN уже используется.",
+						"PloomVPN interface already in use.",
+					),
+				);
+			if (code === "elevation")
+				return msg(t("Запуск TUN не разрешён.", "TUN elevation declined."));
+			if (code === "dns")
+				return msg(
+					t(
+						"Не удалось определить адрес сервера.",
+						"Server DNS lookup failed.",
+					),
+				);
+			if (["integrity", "helper"].includes(code))
+				return msg(
+					t(
+						"Проверьте целостность установки Ploom.",
+						"Check the Ploom installation integrity.",
+					),
+				);
 			msg(
 				code === "protocol" || code === "options"
 					? t(
@@ -213,6 +334,7 @@ function App() {
 			);
 		} finally {
 			request(false);
+			refreshState((n) => n + 1);
 		}
 	}
 	const [available, offer] = useState("");
@@ -275,6 +397,8 @@ function App() {
 		"Автопроверка",
 		"Сворачивать в трей при закрытии",
 		"Обновлять подписки в фоне",
+		"Режим Windows",
+		"Переподключаться при сбое (до 3 попыток)",
 	];
 	const values: Record<string, string> = {
 		System: "Системный",
@@ -336,14 +460,19 @@ function App() {
 	useEffect(() => {
 		if (page !== 4 || !android) return;
 		let alive = true;
-		const poll = () =>
-			invoke<{ bytes: number[] }>("traffic_summary")
+		let pending = false;
+		const poll = async () => {
+			if (pending || document.hidden) return;
+			pending = true;
+			await invoke<{ bytes: number[] }>("traffic_summary")
 				.then((r) => {
 					if (alive) setTotals(r.bytes);
 				})
 				.catch(() => {
 					if (alive) setTotals(undefined);
 				});
+			pending = false;
+		};
 		void poll();
 		const id = setInterval(poll, 5000);
 		return () => {
@@ -436,14 +565,22 @@ function App() {
 								<label>
 									{t("Режим Windows", "Windows mode")}
 									<select
-										value={systemProxy ? "system" : "local"}
-										disabled={tunnel === "local-process" || requesting}
+										value={tunMode ? "tun" : systemProxy ? "system" : "local"}
+										disabled={stopping || requesting}
 										onChange={(event) =>
-											setSystemProxy(event.target.value === "system")
+											set(
+												"windowsMode",
+												event.target.value === "tun"
+													? "VPN / TUN"
+													: event.target.value === "system"
+														? "System Proxy"
+														: "Local Proxy",
+											)
 										}
 									>
 										<option value="local">Local Proxy</option>
 										<option value="system">System Proxy</option>
+										<option value="tun">VPN / TUN</option>
 									</select>
 								</label>
 							)}
@@ -471,26 +608,33 @@ function App() {
 								<Cloud size={54} />
 							</button>
 							<h2>
-								{requesting
-									? stopping
-										? t("Отключение…", "Disconnecting…")
-										: t("Подключение…", "Connecting…")
-									: tunnel === "local-process"
-										? (systemProxy
-												? t("Системный прокси", "System proxy")
-												: t("Локальный прокси", "Local proxy")) +
-											" · 127.0.0.1:" +
-											proxyPort
-										: tunnel === "tunnel-open"
-											? t(
-													"TUN открыт · связь не проверена",
-													"TUN open · connectivity unverified",
-												)
-											: tunnel === "starting"
-												? t("Подготовка", "Preparing")
-												: tunnel === "error" || tunnel === "revoked"
-													? t("Ошибка VPN", "VPN error")
-													: t("Отключено", "Disconnected")}
+								{probeMs !== undefined && stopping
+									? t(
+											"Подключено · проверено HTTPS",
+											"Connected · HTTPS verified",
+										)
+									: requesting && retry > 0
+										? t("Переподключение", "Reconnecting")
+										: requesting
+											? stopping
+												? t("Отключение…", "Disconnecting…")
+												: t("Подключение…", "Connecting…")
+											: tunnel === "local-process"
+												? (systemProxy
+														? t("Системный прокси", "System proxy")
+														: t("Локальный прокси", "Local proxy")) +
+													" · 127.0.0.1:" +
+													proxyPort
+												: tunnel === "tunnel-open"
+													? t(
+															"TUN открыт · связь не проверена",
+															"TUN open · connectivity unverified",
+														)
+													: tunnel === "starting"
+														? t("Подготовка", "Preparing")
+														: tunnel === "error" || tunnel === "revoked"
+															? t("Ошибка VPN", "VPN error")
+															: t("Отключено", "Disconnected")}
 							</h2>
 							<p>
 								{selectedServer
@@ -584,6 +728,11 @@ function App() {
 										</p>
 									)}
 								</div>
+							)}
+							{windows && !traffic && elapsed !== undefined && (
+								<p>
+									{t("Длительность сессии", "Session duration")} · {elapsed} s
+								</p>
 							)}
 							{traffic && (
 								<dl>
@@ -732,6 +881,10 @@ function App() {
 										t("Уведомления", "Notifications"),
 										["sound", "volume", "soundset"],
 									],
+									[
+										t("Подключение", "Connection"),
+										["windowsMode", "reconnect"],
+									],
 									[t("Подписки", "Subscriptions"), ["backgroundSubscriptions"]],
 									[t("Обновления", "Updates"), ["channel", "automatic"]],
 								] as [string, (keyof typeof choices)[]][]
@@ -739,9 +892,11 @@ function App() {
 								const visible = keys.filter(
 									(k) =>
 										(windows ||
-											!["minimizeToTray", "backgroundSubscriptions"].includes(
-												k,
-											)) &&
+											![
+												"windowsMode",
+												"minimizeToTray",
+												"backgroundSubscriptions",
+											].includes(k)) &&
 										[
 											title,
 											k,
@@ -768,11 +923,19 @@ function App() {
 																	? "Minimize to tray on close"
 																	: k === "backgroundSubscriptions"
 																		? "Refresh subscriptions in background"
-																		: k}
+																		: k === "windowsMode"
+																			? "Windows mode"
+																			: k === "reconnect"
+																				? "Reconnect after failure (up to 3 attempts)"
+																				: k}
 														</span>
 														<select
 															aria-labelledby={`label-${k}`}
-															disabled={k === "channel" && busy}
+															disabled={
+																(k === "channel" && busy) ||
+																(k === "windowsMode" &&
+																	(stopping || requesting))
+															}
 															value={p[k]}
 															onChange={(e) => {
 																if (k === "channel") {
