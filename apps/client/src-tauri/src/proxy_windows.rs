@@ -18,9 +18,26 @@ struct Session {
     child: Child,
     port: u16,
     _job: OwnedHandle,
+    tunnel: Option<OwnedHandle>,
+    started: std::time::Instant,
+    sample: Option<(std::time::Instant, u64, u64)>,
     system: Option<super::system_proxy::Guard>,
 }
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
+
+fn counters() -> Option<(u64, u64)> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::*;
+    let mut row = MIB_IF_ROW2::default();
+    let alias: Vec<u16> = "PloomVPN".encode_utf16().chain([0]).collect();
+    unsafe {
+        if ConvertInterfaceAliasToLuid(alias.as_ptr(), &mut row.InterfaceLuid) != 0
+            || GetIfEntry2(&mut row) != 0
+        {
+            return None;
+        }
+    }
+    Some((row.OutOctets, row.InOctets))
+}
 
 fn job() -> Result<OwnedHandle, String> {
     unsafe {
@@ -50,14 +67,78 @@ pub async fn proxy_start(
     raw: String,
     lan_endpoint: Option<String>,
     system: Option<bool>,
+    tun: Option<bool>,
 ) -> Result<(), String> {
     let out = super::connection::outbound(&raw, lan_endpoint).await?;
-    tauri::async_runtime::spawn_blocking(move || start(&app, out, system.unwrap_or(false)))
-        .await
-        .map_err(|_| "worker")?
+    tauri::async_runtime::spawn_blocking(move || {
+        start(&app, out, system.unwrap_or(false), tun.unwrap_or(false))
+    })
+    .await
+    .map_err(|_| "worker")?
 }
 
-fn start(app: &tauri::AppHandle, out: serde_json::Value, system: bool) -> Result<(), String> {
+// Only a fixed, digest-pinned supervisor can cross the UAC boundary.
+fn elevate(
+    dir: &std::path::Path,
+    pid: u32,
+    port: u16,
+    endpoint: std::net::IpAddr,
+) -> Result<OwnedHandle, String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::*;
+    let path = dir.join("ploom-tun.exe");
+    let mut file = OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&path)
+        .map_err(|_| "helper")?;
+    let mut hash = Sha256::new();
+    io::copy(&mut file, &mut hash).map_err(|_| "integrity")?;
+    if Some(format!("{:x}", hash.finalize()).as_str()) != option_env!("PLOOM_TUN_SHA256") {
+        return Err("integrity".into());
+    }
+    let scope = if cfg!(debug_assertions) && std::env::var_os("PLOOM_TEST_ROUTE").is_some() {
+        "fixture"
+    } else {
+        "global"
+    };
+    let exe: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let args: Vec<u16> = format!("{pid} {port} {endpoint} {scope}")
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let verb: Vec<u16> = "runas".encode_utf16().chain([0]).collect();
+    unsafe {
+        let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
+        info.cbSize = std::mem::size_of_val(&info) as u32;
+        info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+        info.lpVerb = verb.as_ptr();
+        info.lpFile = exe.as_ptr();
+        info.lpParameters = args.as_ptr();
+        if ShellExecuteExW(&mut info) == 0 || info.hProcess.is_null() {
+            return Err("elevation".into());
+        }
+        Ok(OwnedHandle::from_raw_handle(info.hProcess))
+    }
+}
+
+fn start(
+    app: &tauri::AppHandle,
+    out: serde_json::Value,
+    system: bool,
+    tun: bool,
+) -> Result<(), String> {
+    if tun && counters().is_some() {
+        return Err("conflict".into());
+    }
+    if system && tun {
+        return Err("mode".into());
+    }
+    let endpoint = out["server"]
+        .as_str()
+        .ok_or("address")?
+        .parse::<std::net::IpAddr>()
+        .map_err(|_| "address")?;
     let expected = option_env!("PLOOM_CORE_SHA256").ok_or("unavailable")?;
     let path = app
         .path()
@@ -150,7 +231,20 @@ fn start(app: &tauri::AppHandle, out: serde_json::Value, system: bool) -> Result
             })
             .map_err(|_| "supervisor")?;
     }
+    let tunnel = if tun {
+        Some(elevate(
+            path.parent().ok_or("path")?,
+            child.id(),
+            port,
+            endpoint,
+        )?)
+    } else {
+        None
+    };
     *slot = Some(Session {
+        started: std::time::Instant::now(),
+        sample: None,
+        tunnel,
         system,
         child,
         port,
@@ -164,6 +258,17 @@ pub fn proxy_stop() -> Result<(), String> {
     if let Some(mut s) = slot.take() {
         drop(s._job);
         s.child.wait().map_err(|_| "stop")?;
+        if let Some(handle) = s.tunnel {
+            if unsafe {
+                windows_sys::Win32::System::Threading::WaitForSingleObject(
+                    handle.as_raw_handle(),
+                    5000,
+                )
+            } != 0
+            {
+                return Err("cleanup".into());
+            }
+        }
     }
     Ok(())
 }
@@ -172,8 +277,47 @@ pub fn proxy_state() -> Result<serde_json::Value, String> {
     let mut slot = SESSION.lock().map_err(|_| "state")?;
     if let Some(s) = slot.as_mut() {
         if s.child.try_wait().map_err(|_| "state")?.is_none() {
+            let mut state = "local-process";
+            let mut traffic = None;
+            if let Some(handle) = &s.tunnel {
+                let current =
+                    counters().filter(|_| std::net::UdpSocket::bind(("172.29.89.1", 0)).is_ok());
+                if unsafe {
+                    windows_sys::Win32::System::Threading::WaitForSingleObject(
+                        handle.as_raw_handle(),
+                        0,
+                    )
+                } == 0
+                    || s.started.elapsed().as_secs() > 90 && current.is_none()
+                {
+                    *slot = None;
+                    return Ok(serde_json::json!({"state":"error"}));
+                }
+                state = if let Some((tx, rx)) = current {
+                    let now = std::time::Instant::now();
+                    if let Some((at, up, down)) = s.sample {
+                        let seconds = now.duration_since(at).as_secs_f64();
+                        if seconds >= 0.5 {
+                            traffic = Some([
+                                tx,
+                                rx,
+                                (tx.saturating_sub(up) as f64 / seconds) as u64,
+                                (rx.saturating_sub(down) as f64 / seconds) as u64,
+                                s.started.elapsed().as_secs(),
+                            ]);
+                            s.sample = Some((now, tx, rx));
+                        }
+                    } else {
+                        s.sample = Some((now, tx, rx));
+                    }
+
+                    "tunnel-open"
+                } else {
+                    "starting"
+                };
+            }
             return Ok(
-                serde_json::json!({"state":"local-process","system":s.system.is_some(),"port":s.port}),
+                serde_json::json!({"state":state,"traffic":traffic,"system":s.system.is_some(),"port":s.port,"elapsed":s.started.elapsed().as_secs()}),
             );
         }
         *slot = None;
@@ -186,23 +330,29 @@ pub fn proxy_state() -> Result<serde_json::Value, String> {
 
 #[tauri::command]
 pub async fn proxy_probe() -> Result<u64, String> {
-    let port = {
+    let (port, tun) = {
         let mut slot = SESSION.lock().map_err(|_| "state")?;
         let session = slot.as_mut().ok_or("offline")?;
         if session.child.try_wait().map_err(|_| "state")?.is_some() {
             return Err("offline".into());
         }
-        session.port
+        (session.port, session.tunnel.is_some())
     };
-    let client = subscription_http::Client::builder()
-        .proxy(
+    let builder = subscription_http::Client::builder();
+    let client = if tun {
+        builder
+            .no_proxy()
+            .local_address(std::net::IpAddr::V4(std::net::Ipv4Addr::new(172, 29, 89, 1)))
+    } else {
+        builder.proxy(
             subscription_http::Proxy::all(format!("http://127.0.0.1:{port}"))
                 .map_err(|_| "proxy")?,
         )
-        .redirect(subscription_http::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(8))
-        .build()
-        .map_err(|_| "client")?;
+    }
+    .redirect(subscription_http::redirect::Policy::none())
+    .timeout(std::time::Duration::from_secs(8))
+    .build()
+    .map_err(|_| "client")?;
     let start = std::time::Instant::now();
     let res = client
         .get("https://connectivitycheck.gstatic.com/generate_204")

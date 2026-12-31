@@ -37,6 +37,11 @@ const provider=createServer(s=>{
 })
 await new Promise(resolve=>provider.listen(0,host,resolve))
 const coreCrash=process.argv[3]==="core-crash"
+const tun=process.argv[3]==='tun-ui'
+if(tun)process.env.PLOOM_TEST_ROUTE='1'
+const routeCount=async()=>Number((await run('powershell.exe',['-NoProfile','-Command',
+  "@(Get-NetRoute -DestinationPrefix '192.0.2.90/32' -ErrorAction SilentlyContinue).Count; exit 0"])).stdout.trim())
+if(tun)expect(await routeCount()).toBe(0)
 const system=coreCrash || process.argv[3]==="system"
 const systemSettings=async()=>JSON.parse((await run("powershell.exe",["-NoProfile","-Command",
   "$v=Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'; ConvertTo-Json -Compress -InputObject @($v.ProxyEnable,$v.ProxyServer)"
@@ -77,15 +82,30 @@ try {
   await expect(page.getByRole('button',{name:'Select',exact:true})).toHaveAttribute('aria-pressed','true')
   await page.getByRole('button',{name:'Home',exact:true}).click()
   await expect(page.getByText(fixture?/fixture · vless/i:datagrams?/fixture · (ss|shadowsocks)/i:/fixture · http/i)).toBeVisible()
+  if(tun)await page.getByRole('combobox',{name:'Windows mode'}).selectOption('tun')
   if(system)await page.getByRole('combobox',{name:'Windows mode'}).selectOption('system')
   await page.getByRole('button',{name:'Connect',exact:true}).click()
   const confirm=page.getByRole('button',{name:'Confirm',exact:true})
+  if(tun){
+    await expect(page.getByText(/Ploom downloads Wintun/)).toBeVisible()
+    await confirm.click()
+  }
   try {await expect(confirm).toBeVisible({timeout:10000})} catch(error){
     console.error('Synthetic profile, native state:',await page.evaluate(async()=>{
       try {return await window.__TAURI_INTERNALS__.invoke('proxy_state')}catch(e){return String(e)}
     }),'UI:',await page.locator('main').innerText());throw error
   }
   await confirm.click()
+  if(tun){
+    await expect.poll(routeCount,{timeout:90000,intervals:[1500]}).toBe(1)
+    await expect(page.getByRole("heading",{name:/TUN open/})).toBeVisible()
+    const {stdout}=await run("curl.exe",["--silent","--fail","--noproxy","*","--max-time","10","http://192.0.2.90:18081/"+token])
+    expect(stdout).toBe(token)
+    expect(visits).toBe(1)
+    await page.getByRole("button",{name:"Disconnect",exact:true}).click()
+    await expect.poll(routeCount,{timeout:15000}).toBe(0)
+    await expect(page.getByRole("heading",{name:"Disconnected"})).toBeVisible()
+  }else{
   const heading=page.getByRole('heading',{name:system?/System proxy.*127\.0\.0\.1/:/Local proxy.*127\.0\.0\.1/})
   await expect(heading).toBeVisible()
   const port=Number((await heading.innerText()).split(':').at(-1))
@@ -125,6 +145,7 @@ try {
     s.on('error',()=>resolve(false))
   })).toBe(false)
   if(system)await expect.poll(systemSettings,{timeout:10000}).toEqual(baseline)
+  }
 } finally {
   app.kill();reality?.stdin.end();datagrams?.close();provider.close()
   if(browser)await browser.close().catch(()=>{})
