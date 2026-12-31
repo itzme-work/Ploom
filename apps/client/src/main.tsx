@@ -75,6 +75,9 @@ function App() {
 	}, [tunnel, proxyPort]);
 	const [notificationMissing, setNotificationMissing] = useState(false);
 	const [requesting, request] = useState(false);
+	const stopping = ["local-process", "starting", "tunnel-open"].includes(
+		tunnel,
+	);
 	useEffect(() => {
 		if (!android && !windows) return;
 		let alive = true;
@@ -141,16 +144,24 @@ function App() {
 	}, [windows]);
 
 	async function toggleTunnel() {
-		if (
-			(!android && !windows) ||
-			tunnel === "unavailable" ||
-			(!selectedServer &&
-				!["local-process", "starting", "tunnel-open"].includes(tunnel))
-		) {
+		if (!android && !windows) {
 			msg(
 				t(
-					"Подключение запланировано на следующее крупное обновление.",
-					"VPN support is planned for the next major update.",
+					"Подключение доступно в приложении Android или Windows.",
+					"Connections require the Android or Windows app.",
+				),
+			);
+			return;
+		}
+		if (tunnel === "unavailable") {
+			msg(t("Сетевое ядро недоступно.", "Network engine unavailable."));
+			return;
+		}
+		if (!selectedServer && !stopping) {
+			msg(
+				t(
+					"Добавьте подписку и выберите сервер.",
+					"Add a subscription and select a server.",
 				),
 			);
 			return;
@@ -372,6 +383,7 @@ function App() {
 								key={i}
 								aria-current={page === i ? "page" : undefined}
 								onClick={() => {
+									setSubFilter("");
 									nav(i);
 									msg("");
 								}}
@@ -445,9 +457,11 @@ function App() {
 							)}
 							<button
 								className="power"
-								data-state={requesting ? "starting" : tunnel}
+								data-state={
+									requesting ? (stopping ? "stopping" : "starting") : tunnel
+								}
 								aria-label={
-									tunnel === "tunnel-open" || tunnel === "local-process"
+									stopping
 										? t("Отключить", "Disconnect")
 										: t("Подключиться", "Connect")
 								}
@@ -458,9 +472,13 @@ function App() {
 							</button>
 							<h2>
 								{requesting
-									? t("Запрос разрешения", "Requesting permission")
+									? stopping
+										? t("Отключение…", "Disconnecting…")
+										: t("Подключение…", "Connecting…")
 									: tunnel === "local-process"
-										? t("Локальный прокси", "Local proxy") +
+										? (systemProxy
+												? t("Системный прокси", "System proxy")
+												: t("Локальный прокси", "Local proxy")) +
 											" · 127.0.0.1:" +
 											proxyPort
 										: tunnel === "tunnel-open"
@@ -925,7 +943,7 @@ function App() {
 														t(
 															"Не удалось установить обновление. ",
 															"Update failed. ",
-														) + detail,
+														),
 													);
 												}
 											} finally {

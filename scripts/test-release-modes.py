@@ -2,7 +2,7 @@
 from pathlib import Path
 import yaml
 
-flow = yaml.safe_load(Path(".github/workflows/release.yml").read_text())
+flow = yaml.safe_load(Path(__file__).resolve().parents[1].joinpath(".github/workflows/release.yml").read_text())
 dispatch = flow[True]["workflow_dispatch"]
 inputs = dispatch["inputs"]
 assert inputs["mode"]["default"] == "Build only" and inputs["confirm"]["default"] is False
@@ -29,3 +29,10 @@ print("Build only and Build hotfix pair are read-only. Publish requires confirma
 for job in ("build", "signed-connection"):
     assert """inputs.mode == 'Repair Android 0.3.0' && '["ubuntu-latest"]'""" in jobs[job]["strategy"]["matrix"]["os"]
 assert "inputs.mode == 'Repair Android 0.3.0' && inputs.version == '0.3.0'" in jobs["build"]["if"]
+
+uploads = [step["with"] for step in jobs["build"]["steps"] if step.get("uses","").startswith("actions/upload-artifact@")]
+assert len(uploads)==2
+assert set(uploads[0]["path"].splitlines()) == {"apps/client/deliver/*.apk","apps/client/deliver/*.exe"}
+assert "*.tar.gz" in uploads[1]["path"] and "*.sig" in uploads[1]["path"]
+assert "github.ref_name == github.event.repository.default_branch" in jobs["build"]["if"]
+assert "github.actor == github.repository_owner" in jobs["build"]["if"]
