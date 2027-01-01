@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"net/netip"
@@ -13,6 +14,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
+	"syscall"
 	"time"
 	"unsafe"
 
@@ -22,6 +25,36 @@ import (
 var coreHash string // injected from the exact audited core in build.ps1
 
 func main() { os.Exit(run()) }
+
+// IP Helper returns a DWORD count followed by MIB_TCPROW_OWNER_PID records.
+// Verify the loopback listener belongs to the exact supervised process.
+func ownsListener(pid uint32, port uint16) bool {
+	const ownerListeners = 3 // TCP_TABLE_OWNER_PID_LISTENER
+	query := windows.NewLazySystemDLL("iphlpapi.dll").NewProc("GetExtendedTcpTable")
+	size := uint32(65536)
+	for attempt := 0; attempt < 3 && size >= 4 && size <= 4<<20; attempt++ {
+		buf := make([]byte, size)
+		code, _, _ := query.Call(uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size)), 0, windows.AF_INET, ownerListeners, 0)
+		if code == uintptr(windows.ERROR_INSUFFICIENT_BUFFER) {
+			continue
+		}
+		if code != 0 {
+			return false
+		}
+		count := int(binary.LittleEndian.Uint32(buf))
+		if count > (len(buf)-4)/24 {
+			return false
+		}
+		for i := 0; i < count; i++ {
+			row := buf[4+i*24:]
+			if binary.BigEndian.Uint32(row[4:]) == 0x7f000001 && binary.BigEndian.Uint16(row[8:]) == port && binary.LittleEndian.Uint32(row[20:]) == pid {
+				return true
+			}
+		}
+		return false
+	}
+	return false
+}
 
 func run() int {
 	if len(os.Args) != 5 || !windows.GetCurrentProcessToken().IsElevated() {
@@ -55,7 +88,7 @@ func run() int {
 	source := filepath.Join(filepath.Dir(self), "sing-box.exe")
 	buf := make([]uint16, 32768)
 	n := uint32(len(buf))
-	if windows.QueryFullProcessImageName(parent, 0, &buf[0], &n) != nil || windows.UTF16ToString(buf[:n]) != source {
+	if windows.QueryFullProcessImageName(parent, 0, &buf[0], &n) != nil || !strings.EqualFold(windows.UTF16ToString(buf[:n]), source) {
 		return 11
 	}
 	binary, err := os.ReadFile(source)
@@ -94,10 +127,10 @@ func run() int {
 	if os.WriteFile(filepath.Join(dir, "wintun.dll"), dll, 0600) != nil {
 		return 13
 	}
-	if state, _ := windows.WaitForSingleObject(parent, 0); state != uint32(windows.WAIT_TIMEOUT) {
+	if state, _ := windows.WaitForSingleObject(parent, 0); state != uint32(windows.WAIT_TIMEOUT) || !ownsListener(uint32(pid), uint16(port)) {
 		return 11
 	}
-	inbound := map[string]any{"type": "tun", "interface_name": "PloomVPN", "address": []string{"172.29.89.1/30", "fd65:706c:6f6f::1/126"}, "auto_route": true, "mtu": 1400, "stack": "gvisor", "strict_route": true, "route_exclude_address": []string{netip.PrefixFrom(ip, ip.BitLen()).String()}}
+	inbound := map[string]any{"type": "tun", "interface_name": fmt.Sprintf("PloomVPN-%d", pid), "address": []string{"172.29.89.1/30", "fd65:706c:6f6f::1/126"}, "auto_route": true, "mtu": 1400, "stack": "gvisor", "strict_route": true, "route_exclude_address": []string{netip.PrefixFrom(ip, ip.BitLen()).String()}}
 	if scope == "fixture" {
 		delete(inbound, "strict_route")
 		delete(inbound, "route_exclude_address")
@@ -126,6 +159,7 @@ func run() int {
 	}
 	cmd := exec.Command(core, "run", "-c", "stdin")
 	cmd.Dir = dir
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_PROCESS_GROUP, HideWindow: true}
 	sys, err := windows.GetWindowsDirectory()
 	if err != nil {
 		return 16
@@ -151,6 +185,15 @@ func run() int {
 	index, err := windows.WaitForMultipleObjects([]windows.Handle{parent, child}, false, windows.INFINITE)
 	if err != nil || index != 0 {
 		return 17
+	}
+	// Allow sing-box to close its adapter before falling back to job termination.
+	// Signal only this child's process group, never the user's console.
+	kernel := windows.NewLazySystemDLL("kernel32.dll")
+	if attached, _, _ := kernel.NewProc("AttachConsole").Call(uintptr(cmd.Process.Pid)); attached != 0 {
+		if windows.GenerateConsoleCtrlEvent(windows.CTRL_BREAK_EVENT, uint32(cmd.Process.Pid)) == nil {
+			_, _ = windows.WaitForSingleObject(child, 2500)
+		}
+		kernel.NewProc("FreeConsole").Call()
 	}
 	return 0
 }

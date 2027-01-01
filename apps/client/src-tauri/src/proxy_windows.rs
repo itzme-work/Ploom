@@ -25,10 +25,13 @@ struct Session {
 }
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
 
-fn counters() -> Option<(u64, u64)> {
+fn counters(pid: u32) -> Option<(u64, u64)> {
     use windows_sys::Win32::NetworkManagement::IpHelper::*;
     let mut row = MIB_IF_ROW2::default();
-    let alias: Vec<u16> = "PloomVPN".encode_utf16().chain([0]).collect();
+    let alias: Vec<u16> = format!("PloomVPN-{pid}")
+        .encode_utf16()
+        .chain([0])
+        .collect();
     unsafe {
         if ConvertInterfaceAliasToLuid(alias.as_ptr(), &mut row.InterfaceLuid) != 0
             || GetIfEntry2(&mut row) != 0
@@ -128,7 +131,7 @@ fn start(
     system: bool,
     tun: bool,
 ) -> Result<(), String> {
-    if tun && counters().is_some() {
+    if tun && std::net::UdpSocket::bind(("172.29.89.1", 0)).is_ok() {
         return Err("conflict".into());
     }
     if system && tun {
@@ -232,6 +235,9 @@ fn start(
             .map_err(|_| "supervisor")?;
     }
     let tunnel = if tun {
+        if counters(child.id()).is_some() {
+            return Err("conflict".into());
+        }
         Some(elevate(
             path.parent().ok_or("path")?,
             child.id(),
@@ -280,8 +286,8 @@ pub fn proxy_state() -> Result<serde_json::Value, String> {
             let mut state = "local-process";
             let mut traffic = None;
             if let Some(handle) = &s.tunnel {
-                let current =
-                    counters().filter(|_| std::net::UdpSocket::bind(("172.29.89.1", 0)).is_ok());
+                let current = counters(s.child.id())
+                    .filter(|_| std::net::UdpSocket::bind(("172.29.89.1", 0)).is_ok());
                 if unsafe {
                     windows_sys::Win32::System::Threading::WaitForSingleObject(
                         handle.as_raw_handle(),
@@ -342,7 +348,9 @@ pub async fn proxy_probe() -> Result<u64, String> {
     let client = if tun {
         builder
             .no_proxy()
-            .local_address(std::net::IpAddr::V4(std::net::Ipv4Addr::new(172, 29, 89, 1)))
+            .local_address(std::net::IpAddr::V4(std::net::Ipv4Addr::new(
+                172, 29, 89, 1,
+            )))
     } else {
         builder.proxy(
             subscription_http::Proxy::all(format!("http://127.0.0.1:{port}"))

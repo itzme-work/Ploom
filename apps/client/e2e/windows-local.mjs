@@ -98,7 +98,14 @@ try {
   }
   await confirm.click()
   if(tun){
-    await expect.poll(routeCount,{timeout:90000,intervals:[1500]}).toBe(1)
+    try {
+      await expect.poll(routeCount,{timeout:90000,intervals:[1500]}).toBe(1)
+    } catch (err) {
+      const state=await page.evaluate(async()=> (await window.__TAURI_INTERNALS__.invoke('proxy_state')).state)
+      const conflict=await page.getByText('PloomVPN interface already in use.').count()
+      console.error('TUN fixture readiness', {state,conflict})
+      throw err
+    }
     await expect(page.getByRole("heading",{name:/TUN open/})).toBeVisible()
     const {stdout}=await run("curl.exe",["--silent","--fail","--noproxy","*","--max-time","10","http://192.0.2.90:18081/"+token])
     expect(stdout).toBe(token)
