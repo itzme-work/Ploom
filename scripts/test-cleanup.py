@@ -70,7 +70,8 @@ class Safety(unittest.TestCase):
 
     def test_workflow_gate(self):
         workflow = Path(__file__).resolve().parents[1] / ".github/workflows/cleanup-artifacts.yml"
-        gate = workflow.read_text().split("  delete:\n")[1].split("runs-on:")[0]
+        import yaml
+        gate = yaml.safe_load(workflow.read_text())["jobs"]["delete"]["if"]
         for field in ["inputs.ids != ''", "inputs.report_run != ''", "github.event_name == 'workflow_dispatch'"]:
             self.assertIn(field, gate)
 
