@@ -9,3 +9,8 @@ Read [0.3.1 status](docs/experience-0.3.1.md) and only relevant modules before e
 - Use synthetic fixtures. Never log clipboard contents, subscription URLs or credentials. Preserve Keystore/DPAPI, allowlists, URL and signature validation. No privileged WebView. Do not commit secrets, binaries or private test data.
 - Limit CI to changed components. Run emulator matrix for critical engine changes or manual acceptance. Reuse artifacts while valid. Record failed, skipped and physical tests separately. Do not count TUN creation alone as connectivity.
 - Signing only on reviewed main via protected Publish Ploom, Build only. Do not expose signing secrets to PRs, change permanent keys, merge or publish without owner approval. All 0.x releases are Beta. Windows TUN is scheduled for 0.3.2.
+
+## Actions storage
+- Retain temporary intermediates for 1 day, debug packages and test reports for 3, permanently signed installers and release support bundles for 14. Use separate pinned backups for migration fixtures. See docs/artifact-retention.md.
+- Inventory all pages before cleanup. Never delete by age or name alone. Protect open PRs, unfinished jobs, unknowns, referenced runs, reusable builds, signatures, source and license bundles. Incomplete dependency data blocks deletion.
+- Only the owner can approve reviewed IDs after Dry Run. Never purge caches, runs, tags or releases as part of cleanup.
