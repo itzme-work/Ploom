@@ -37,4 +37,7 @@ for protocol in http shadowsocks reality; do
         failed=1
     fi
 done
+if [[ "$failed" == 0 && "$api" == 35 && -s packages/previous.apk ]]; then
+    bash scripts/engine-lab/emulator-upgrade.sh
+fi
 exit "$failed"

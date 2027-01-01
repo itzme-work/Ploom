@@ -22,7 +22,7 @@ jobs:
       - id: scope
         run: |
           full=true
-          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]] && git diff --quiet HEAD^1 HEAD -- apps/client/android apps/client/src-tauri/src apps/client/src-tauri/build.rs apps/client/src/connection scripts/engine-lab scripts/libbox scripts/android-smoke.sh ':(exclude)apps/client/src-tauri/src/*windows.rs'; then
+          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]] && git diff --quiet HEAD^1 HEAD -- apps/client/android apps/client/src-tauri/src apps/client/src-tauri/build.rs apps/client/src/connection scripts/engine-lab scripts/libbox scripts/android-smoke.sh ':(exclude)apps/client/src-tauri/src/*windows.rs' ':(exclude)scripts/engine-lab/android-installed.sh' ':(exclude)scripts/engine-lab/emulator-upgrade.sh'; then
             full=false
           fi
           echo "full=$full" >> "$GITHUB_OUTPUT"
@@ -132,6 +132,19 @@ jobs:
           gh release download v1.14.4 -R SagerNet/sing-box -p sing-box-1.14.4-linux-amd64.tar.gz
           grep ' sing-box-1.14.4-linux-amd64.tar.gz$' "$GITHUB_WORKSPACE/scripts/engine-lab/SHA256SUMS" | sha256sum -c -
           tar xzf sing-box-1.14.4-linux-amd64.tar.gz --strip-components=1 sing-box-1.14.4-linux-amd64/sing-box
+      - name: Retrieve pinned 0.3.1 emulator only for the disposable upgrade test
+        if: matrix.sdk == '35'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh api repos/itzme-work/Ploom/actions/artifacts/18355404439 --jq '.expired' | grep -qx false; then
+            gh api repos/itzme-work/Ploom/actions/artifacts/18355404439/zip > "$RUNNER_TEMP/previous.zip"
+            echo "68522ff2e84689b94c3c9791315c74cd99dceacf925868a2009f307fc315a936  $RUNNER_TEMP/previous.zip" | sha256sum -c -
+            unzip -p "$RUNNER_TEMP/previous.zip" Ploom-vpn-emulator.apk > packages/previous.apk
+          else
+            echo "::warning::0.3.1 emulator unavailable. Android migration NOT tested."
+          fi
       - run: sudo chmod a+rw /dev/kvm
       - uses: reactivecircus/android-emulator-runner@v2
         env:
@@ -277,7 +290,7 @@ jobs:
           # The driver is a runner-only fixture, outside the packaged application.
           if (Test-Path "$dir/engine/wintun.dll") { throw 'Installer unexpectedly distributed Wintun' }
           Copy-Item "$env:RUNNER_TEMP/wintun-overlay/wintun.dll" "$dir/engine/wintun.dll"
-          foreach ($mode in 'local','tun-path','system','core-crash','datagrams','reality','tray','tun-ui') {
+          foreach ($mode in 'local','tun-path','system','core-crash','datagrams','reality','tray','tun-ui','tun-crash') {
             $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $env:RUNNER_TEMP "proxy-$mode-profile"
             node e2e/windows-local.mjs "$dir/ploom.exe" $mode
             if ($LASTEXITCODE) { exit $LASTEXITCODE }

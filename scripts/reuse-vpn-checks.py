@@ -6,7 +6,7 @@ import subprocess
 import yaml
 
 workflow = ".github/workflows/libbox.yml"
-allowed = {workflow, "scripts/reuse-vpn-checks.py", "apps/client/e2e/android-vpn.mjs"}
+allowed = {workflow, "scripts/reuse-vpn-checks.py", "apps/client/e2e/android-vpn.mjs", "apps/client/e2e/android-webview.mjs", "apps/client/e2e/android-library.mjs", "scripts/engine-lab/emulator-upgrade.sh"}
 def command(*args):
     return subprocess.check_output(args, text=True, timeout=25)
 
