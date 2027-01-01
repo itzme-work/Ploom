@@ -1,6 +1,8 @@
 """Conservative Ploom Actions inventory. No deletes without a reviewed ID and live checks."""
 import datetime as dt
 import json
+import re
+from urllib.parse import quote
 import os
 from pathlib import Path
 import subprocess
@@ -55,10 +57,27 @@ def git(*args):
     return subprocess.check_output(["git", *args], text=True, stderr=subprocess.DEVNULL)
 
 
+def variable_references(text):
+    complete = True
+    paths = ["actions/variables"]
+    try:
+        for environment in pages("environments", "environments"):
+            paths.append("environments/" + quote(environment["name"], safe="") + "/variables")
+    except subprocess.SubprocessError:
+        complete = False
+    for path in paths:
+        try:
+            text.extend(v["value"] for v in pages(path, "variables"))
+        except subprocess.SubprocessError:
+            complete = False
+    return complete
+
+
 def references():
     refs = [git("rev-parse", "HEAD").strip()]
-    if api("git/ref/heads/main")["object"]["sha"] != refs[0]:
+    if os.getenv("GITHUB_ACTIONS") and api("git/ref/heads/main")["object"]["sha"] != refs[0]:
         raise RuntimeError("main changed, rerun from current main")
+    main = api("git/ref/heads/main")["object"]["sha"]
     branches = set()
     text = []
     for pr in pages("pulls"):
@@ -68,15 +87,16 @@ def references():
         text.append(json.dumps(pr))
         for path in [f"issues/{n}/comments", f"pulls/{n}/comments", f"pulls/{n}/reviews"]:
             text.extend(json.dumps(x) for x in pages(path))
-    for ref in set(refs):
+    scanned = True
+    for ref in set(refs + [main]):
         # Read blobs only. Never run PR code or checkout untrusted branches.
-        text.append(git("grep", "-I", "-h", ".", ref, "--", ".github", "scripts", "docs"))
-    complete = True
-    try:
-        text.extend(v["value"] for v in pages("actions/variables", "variables"))
-    except subprocess.SubprocessError:
-        complete = False
-    return branches, refs[1:], "\n".join(text), complete
+        try:
+            text.append(git("grep", "-I", "-h", ".", ref, "--", ".github", "scripts", "docs", "README.md", "AGENTS.md"))
+        except subprocess.CalledProcessError as exc:
+            if exc.returncode != 1:  # 1 means no matching lines
+                scanned = False
+    complete = variable_references(text)
+    return branches, refs[1:], "\n".join(text), complete and scanned
 
 
 def version(sha):
@@ -91,7 +111,9 @@ def version(sha):
 
 def classify(artifacts, runs, versions, dependencies, now):
     branches, heads, text, complete = dependencies
+    numbers = set(re.findall(r"[0-9]+", text))
     newest = {}
+    exact = {}
     rows = []
     for a in sorted(artifacts, key=lambda x: x["created_at"], reverse=True):
         link = a["workflow_run"]
@@ -108,11 +130,14 @@ def classify(artifacts, runs, versions, dependencies, now):
             reason = "signed release or supporting material"
         elif branch in branches or sha in heads or branch == "feature/v0.3.2-windows-tun-reliability":
             reason = "open PR or PR 27"
-        elif str(a["id"]) in text or str(rid) in text or sha in text:
+        elif str(a["id"]) in numbers or str(rid) in numbers or sha in text:
             reason = "referenced ID or commit"
         elif r["status"] != "completed" or r["conclusion"] != "success":
             reason = "unfinished or investigation"
-        elif a["expired"] or not a.get("digest") or not v or (r["head_sha"], r["head_branch"]) != (sha, branch):
+        elif (not a["expired"] and
+              dt.datetime.fromisoformat(a["expires_at"].replace("Z", "+00:00")) <= now):
+            reason = "expired"
+        elif a["expired"] or not re.fullmatch("sha256:[0-9a-f]{64}", a.get("digest") or "") or not v or (r["head_sha"], r["head_branch"]) != (sha, branch):
             reason = "expired or uncertain provenance"
         elif r["path"] == ".github/workflows/libbox.yml":
             reason = "engine test, source or reuse"
@@ -120,14 +145,23 @@ def classify(artifacts, runs, versions, dependencies, now):
             reason = "PR debug"
         elif name in DEBUG and r["path"] == ".github/workflows/foundation.yml" and r["event"] == "push":
             key = (branch, v, name)
+            identity = (key, sha, a["digest"], a["size_in_bytes"])
+            duplicate = exact.get(identity)
+            if dt.datetime.fromisoformat(a["expires_at"].replace("Z", "+00:00")) > now + dt.timedelta(days=1):
+                exact.setdefault(identity, a)
             newer = newest.setdefault(key, a)
             if newer["created_at"] <= a["created_at"] or newer["workflow_run"]["id"] == rid:
                 reason = "latest successful debug"
             elif dt.datetime.fromisoformat(a["created_at"].replace("Z", "+00:00")) > now - dt.timedelta(days=3):
                 reason = "recent debug"
             else:
-                replacement = newer["id"]
-                reason = f"superseded debug by {replacement}"
+                if (duplicate and duplicate["expires_at"] >= a["expires_at"]
+                        and duplicate["workflow_run"]["id"] != rid
+                        and duplicate["created_at"] > a["created_at"]):
+                    replacement = duplicate["id"]
+                    reason = f"identical debug archive {replacement}"
+                else:
+                    reason = "newer build, equivalence unproven"
         purpose = ("debug installer" if name in DEBUG else
                    "signed packages or distribution materials" if r["path"].endswith("/release.yml") else
                    "engine testing and reuse" if r["path"].endswith("/libbox.yml") else "unknown")
@@ -157,82 +191,85 @@ def inventory():
     return classify(artifacts, runs, versions, deps, dt.datetime.now(dt.timezone.utc)), deps[3]
 
 
-def apply(rows, approved):
-    deleted = []
-    for row in rows:
-        ident = row["id"]
-        if not row["eligible"] or ident not in approved:
-            continue
-        fresh, complete = inventory()
-        current = {x["id"]: x for x in fresh}
-        if not complete or current.get(ident) != row:
-            raise RuntimeError("dependency change")
-        for item in [current[row["replacement"]], row]:
-            live = api(f'actions/artifacts/{item["id"]}')
-            run = api(f'actions/runs/{item["run"]}')
-            if (live["expired"] or live["digest"] != item["digest"] or
-                    live["workflow_run"]["id"] != item["run"] or run["status"] != "completed"
-                    or run["conclusion"] != "success"):
-                raise RuntimeError("artifact or run changed")
-        api(f"actions/artifacts/{ident}", delete=True)
-        deleted.append(ident)
-        print("Deleted", ident, flush=True)
-        if len(deleted) == LIMIT:
-            break
-    return deleted
+def candidates(rows):
+    return {row["id"]: row for row in rows if row["eligible"]}
 
 
 def approval():
-    import re
-    owner = REPO.split("/")[0]
-    if os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch":
-        if not os.environ["CONFIRMATION"]:
-            return ""
-        if (os.environ["GITHUB_ACTOR"] != owner or os.environ["GITHUB_TRIGGERING_ACTOR"] != owner
-                or os.environ["CONFIRMATION"] not in ("DELETE", "DELETE AND SCHEDULE")):
-            raise ValueError("owner confirmation required")
-        history = api("actions/workflows/cleanup-artifacts.yml/runs?branch=main&event=workflow_dispatch&status=success&per_page=20")
-        if not any(run["head_sha"] == os.environ["GITHUB_SHA"] and
-                   run["display_title"].strip() == "Cleanup Dry Run" and
-                   run["actor"]["login"] == owner for run in history["workflow_runs"]):
-            raise ValueError("run and review an owner Dry Run on this main commit first")
-        ids = os.environ["IDS"]
-    elif os.environ["GITHUB_EVENT_NAME"] == "schedule":
-        runs = api("actions/workflows/cleanup-artifacts.yml/runs?branch=main&event=workflow_dispatch&per_page=1")["workflow_runs"]
-        if not runs:
-            return ""
-        run = runs[0]
-        prefix = "Cleanup DELETE AND SCHEDULE "
-        if (run["conclusion"] != "success" or run["actor"]["login"] != owner
-                or run["triggering_actor"]["login"] != owner or not run["display_title"].startswith(prefix)
-                or run["head_sha"] != os.environ["GITHUB_SHA"]):
-            return ""
-        ids = run["display_title"][len(prefix):]
-    else:
-        return ""
-    if not re.fullmatch(r"[1-9][0-9]{0,19}(,[1-9][0-9]{0,19}){0,9}", ids):
-        raise ValueError("expected up to ten reviewed IDs")
-    return ids
+    env = os.environ
+    if (env.get("GITHUB_EVENT_NAME") != "workflow_dispatch" or
+            env.get("GITHUB_REF") != "refs/heads/main" or env.get("GITHUB_REPOSITORY") != REPO or
+            env.get("GITHUB_RUN_ATTEMPT") != "1" or env.get("CONFIRMATION") != "DELETE" or
+            any(env.get(key) != REPO.split("/")[0] for key in ("GITHUB_ACTOR", "GITHUB_TRIGGERING_ACTOR"))):
+        raise ValueError("fresh manual owner approval on main required")
+    ids = env["IDS"]
+    if not re.fullmatch(r"[1-9][0-9]{0,19}(,[1-9][0-9]{0,19}){0,2}", ids):
+        raise ValueError("expected one to three IDs")
+    requested = list(map(int, ids.split(",")))
+    if len(set(requested)) != len(requested):
+        raise ValueError("duplicate ID")
+    return requested
+
+
+def reviewed():
+    run_id = os.environ["REPORT_RUN"]
+    if not re.fullmatch("[1-9][0-9]{0,19}", run_id):
+        raise ValueError("missing Dry Run ID")
+    run = api(f"actions/runs/{run_id}")
+    if (run["path"] != ".github/workflows/cleanup-artifacts.yml" or
+            run["event"] not in ("schedule", "workflow_dispatch") or run["head_branch"] != "main"
+            or run["head_repository"]["full_name"] != REPO or run["conclusion"] != "success"
+            or run["head_sha"] != os.environ["GITHUB_SHA"] or run["display_title"] != "Cleanup Dry Run"
+            or run["run_attempt"] != 1):
+        raise ValueError("untrusted Dry Run")
+    subprocess.run(["gh", "run", "download", run_id, "--repo", REPO, "--name", "cleanup-report",
+                    "--dir", "reviewed"], check=True, timeout=90)
+    report = json.loads(Path("reviewed/inventory.json").read_text())
+    if (str(report["run"]) != run_id or not report["complete"] or
+            dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(report["created"]) >= dt.timedelta(hours=24)):
+        raise ValueError("stale or incomplete Dry Run")
+    return candidates(report["rows"])
+
+
+def check_live(item, reserve):
+    live = api(f'actions/artifacts/{item["id"]}')
+    run = api(f'actions/runs/{item["run"]}')
+    expires = dt.datetime.fromisoformat(live["expires_at"].replace("Z", "+00:00"))
+    if (live["expired"] or expires <= dt.datetime.now(dt.timezone.utc) + reserve or
+            live["expires_at"] != item["expires"] or live["digest"] != item["digest"] or
+            live["size_in_bytes"] != item["bytes"] or live["name"] != item["name"] or
+            live["workflow_run"]["id"] != item["run"] or run["status"] != "completed"
+            or run["head_sha"] != item["commit"] or run["conclusion"] != "success"):
+        raise RuntimeError("artifact or run changed")
+
+
+def apply():
+    ids = approval()
+    expected = reviewed()
+    if not set(ids) <= expected.keys() or len(ids) > LIMIT:
+        raise ValueError("unreviewed ID or limit exceeded")
+    for ident in ids:
+        rows, complete = inventory()
+        if not complete or candidates(rows) != expected:
+            raise RuntimeError("reviewed candidate set changed")
+        row = expected.pop(ident)
+        replacement = next(x for x in rows if x["id"] == row["replacement"])
+        check_live(replacement, dt.timedelta(days=1))
+        check_live(row, dt.timedelta())
+        api(f"actions/artifacts/{ident}", delete=True)
+        print("Removed", ident, flush=True)
 
 
 def main():
-    if sys.argv[1:] == ["--approval"]:
-        with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-            print("ids=" + approval(), file=output)
+    if sys.argv[1:] == ["--apply"]:
+        apply()
         return
     rows, complete = inventory()
-    Path("inventory.json").write_text(json.dumps(rows, indent=2))
+    report = dict(created=dt.datetime.now(dt.timezone.utc).isoformat(), run=os.getenv("GITHUB_RUN_ID"),
+                  complete=complete, rows=rows)
+    Path("inventory.json").write_text(json.dumps(report, separators=(",", ":")))
     print("Artifacts", len(rows), "bytes", sum(x["bytes"] for x in rows))
-    print("Dependency check complete", complete)
-    for row in rows:
-        if row["replacement"]:
-            print("Candidate" if row["eligible"] else "Blocked", row["id"], row["reason"])
-    if sys.argv[1:] == ["--apply"]:
-        if not os.environ.get("GITHUB_ACTIONS") or os.environ.get("GITHUB_REF") != "refs/heads/main":
-            raise RuntimeError("apply only from the main workflow")
-        if not complete:
-            raise RuntimeError("repository variables unavailable")
-        apply(rows, {int(x) for x in os.environ["APPROVED_IDS"].split(",")})
+    print("Dependency check complete", complete, "eligible", len(candidates(rows)))
 
 
 if __name__ == "__main__":

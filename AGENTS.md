@@ -13,4 +13,4 @@ Read [0.3.1 status](docs/experience-0.3.1.md) and only relevant modules before e
 ## Actions storage
 - Retain temporary intermediates for 1 day, debug packages and test reports for 3, permanently signed installers and release support bundles for 14. Use separate pinned backups for migration fixtures. See docs/artifact-retention.md.
 - Inventory all pages before cleanup. Never delete by age or name alone. Protect open PRs, unfinished jobs, unknowns, referenced runs, reusable builds, signatures, source and license bundles. Incomplete dependency data blocks deletion.
-- Only the owner can approve reviewed IDs after Dry Run. Never purge caches, runs, tags or releases as part of cleanup.
+- Schedule is read-only. Only the owner can manually approve up to three exact matching IDs from a complete Dry Run under 24 hours old. Never purge caches, runs, tags or releases as part of cleanup.

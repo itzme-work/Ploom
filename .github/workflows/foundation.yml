@@ -2,7 +2,9 @@ name: Foundation
 on:
   push:
     branches: [main]
+    paths-ignore: ['scripts/cleanup-artifacts.py', 'scripts/test-cleanup.py', '.github/workflows/cleanup-artifacts.yml', 'docs/artifact-retention.md']
   pull_request:
+    paths-ignore: ['scripts/cleanup-artifacts.py', 'scripts/test-cleanup.py', '.github/workflows/cleanup-artifacts.yml', 'docs/artifact-retention.md']
   workflow_dispatch:
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}

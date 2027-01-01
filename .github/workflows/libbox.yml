@@ -2,7 +2,9 @@ name: Android libbox ARM64
 on:
   push:
     branches: [main]
+    paths-ignore: ['scripts/cleanup-artifacts.py', 'scripts/test-cleanup.py', '.github/workflows/cleanup-artifacts.yml', 'docs/artifact-retention.md']
   pull_request:
+    paths-ignore: ['scripts/cleanup-artifacts.py', 'scripts/test-cleanup.py', '.github/workflows/cleanup-artifacts.yml', 'docs/artifact-retention.md']
   workflow_dispatch:
 concurrency:
   group: connection-native-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
@@ -75,13 +77,13 @@ jobs:
         with:
           name: android-arm64-debug
           path: ${{ runner.temp }}/deliver/Ploom-vpn-arm64-debug.apk
-          retention-days: 3
+          retention-days: 7
           if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: libbox-arm64-source-and-library
           path: ${{ runner.temp }}/deliver
-          retention-days: 3
+          retention-days: 7
           if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -89,7 +91,7 @@ jobs:
           path: |
             ${{ runner.temp }}/deliver/Ploom-vpn-emulator.apk
             ${{ runner.temp }}/deliver/android-probe
-          retention-days: 3
+          retention-days: 7
           if-no-files-found: error
   android-vpn:
     name: Installed Android API ${{ matrix.sdk }}
@@ -169,7 +171,7 @@ jobs:
         with:
           name: experimental-armv7-debug
           path: ${{ runner.temp }}/Ploom-vpn-armv7-debug.apk
-          retention-days: 3
+          retention-days: 7
           if-no-files-found: error
   armv7-runtime:
     needs: armv7-evaluation
@@ -262,4 +264,4 @@ jobs:
           path: |
             apps/client/src-tauri/target/debug/bundle/nsis/*.exe
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 7

@@ -1,15 +1,18 @@
 name: Safe artifact cleanup
-run-name: Cleanup ${{ inputs.confirmation || 'Dry Run' }} ${{ inputs.ids }}
+run-name: Cleanup ${{ inputs.confirmation && 'Manual request' || 'Dry Run' }}
 on:
   schedule:
     - cron: '23 4 * * *'
   workflow_dispatch:
     inputs:
       confirmation:
-        description: 'After reviewing Dry Run enter DELETE or DELETE AND SCHEDULE. Leave blank for Dry Run.'
+        description: 'Owner only. Type DELETE after reviewing the report. Leave blank for Dry Run.'
+        type: string
+      report_run:
+        description: 'Dry Run workflow run ID from the last 24 hours'
         type: string
       ids:
-        description: 'Exact reviewed artifact IDs, comma separated'
+        description: 'One to three exact reviewed artifact IDs, comma separated'
         type: string
   pull_request:
     paths:
@@ -24,22 +27,13 @@ jobs:
   check:
     runs-on: ubuntu-latest
     permissions: {contents: read, actions: read}
-    outputs:
-      approved: ${{ steps.approval.outputs.ids }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with: {persist-credentials: false}
       - run: python3 scripts/test-cleanup.py
-      - id: approval
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.repository == 'itzme-work/Ploom'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CONFIRMATION: ${{ inputs.confirmation }}
-          IDS: ${{ inputs.ids }}
-        run: python3 scripts/cleanup-artifacts.py --approval
   inventory:
     needs: check
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.repository == 'itzme-work/Ploom'
+    if: (github.event_name == 'schedule' || inputs.confirmation == '') && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.repository == 'itzme-work/Ploom'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions: {contents: read, actions: read, pull-requests: read, issues: read}
@@ -60,8 +54,8 @@ jobs:
           retention-days: 3
           if-no-files-found: error
   delete:
-    needs: [check, inventory]
-    if: needs.check.outputs.approved != '' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.repository == 'itzme-work/Ploom'
+    needs: check
+    if: github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.run_attempt == '1' && inputs.confirmation == 'DELETE' && github.ref == 'refs/heads/main' && github.repository == 'itzme-work/Ploom'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions: {contents: read, actions: write, pull-requests: read, issues: read}
@@ -75,4 +69,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VARIABLES_READ: ${{ secrets.PLOOM_VARIABLES_READ }}
-          APPROVED_IDS: ${{ needs.check.outputs.approved }}
+          CONFIRMATION: ${{ inputs.confirmation }}
+          IDS: ${{ inputs.ids }}
+          REPORT_RUN: ${{ inputs.report_run }}
