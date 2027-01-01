@@ -85,9 +85,11 @@ function App() {
 	const windows = isTauri() && /Windows/.test(navigator.userAgent);
 	const [probeBusy, setProbeBusy] = useState(false);
 	const [probeMs, setProbeMs] = useState<number>();
+	const probeEpoch = useRef(0);
 	useEffect(() => {
+		probeEpoch.current++;
 		setProbeMs(undefined);
-	}, [tunnel, proxyPort]);
+	}, [tunnel, proxyPort, online, selectedServer?.id]);
 	const [notificationMissing, setNotificationMissing] = useState(false);
 	const [requesting, request] = useState(false);
 	const stopping = ["local-process", "starting", "tunnel-open"].includes(
@@ -608,7 +610,7 @@ function App() {
 								<Cloud size={54} />
 							</button>
 							<h2>
-								{probeMs !== undefined && stopping
+								{probeMs !== undefined && online && !requesting && stopping
 									? t(
 											"Подключено · проверено HTTPS",
 											"Connected · HTTPS verified",
@@ -698,14 +700,15 @@ function App() {
 												))
 											)
 												return;
+											const epoch = probeEpoch.current;
 											setProbeBusy(true);
 											setProbeMs(undefined);
 											try {
-												setProbeMs(
-													await invoke<number>(
-														android ? "tunnel_probe" : "proxy_probe",
-													),
+												const ms = await invoke<number>(
+													android ? "tunnel_probe" : "proxy_probe",
 												);
+												if (epoch !== probeEpoch.current) return;
+												setProbeMs(ms);
 												msg("");
 											} catch {
 												msg(

@@ -1,6 +1,6 @@
 import {it,expect} from 'vitest'
 import {parseSubscription} from '../src/subscriptions/parser'
-import {reconcile,usage,empty} from '../src/subscriptions/library'
+import {reconcile,usage,empty,sameConfigurations} from '../src/subscriptions/library'
 import {seal,open} from '../src/subscriptions/crypto'
 const id='00000000-0000-4000-8000-000000000001'
 const host='origin.example.invalid'
@@ -43,4 +43,12 @@ it('does not transfer personal edits to another endpoint with the same display n
  expect(next.note).toBeUndefined()
  expect(next.favorite).toBeUndefined()
  expect(reconcile([old],[original])[0].note).toBe(old.note)
+})
+
+it('compares local subscriptions independently of order without merging credentials',()=>{
+ const a={raw:'socks5://one:demo@server.invalid:1080'}
+ const b={raw:'socks5://two:demo@server.invalid:1080'}
+ expect(sameConfigurations([a,b],[b,a])).toBe(true)
+ expect(sameConfigurations([a,b],[a,a])).toBe(false)
+ expect(sameConfigurations([a],[b])).toBe(false)
 })

@@ -14,7 +14,13 @@ import {
 	useLibrary,
 	type Feed,
 } from "./manager";
-import { reconcile, usage, type Entry, type Subscription } from "./library";
+import {
+	sameConfigurations,
+	reconcile,
+	usage,
+	type Entry,
+	type Subscription,
+} from "./library";
 import { MAX_BYTES, type Preview } from "./parser";
 import { open, seal } from "./vault";
 
@@ -187,8 +193,10 @@ export function Subscriptions({
 					url
 						? s.url === url
 						: !s.url &&
-							s.entries.length === entries.length &&
-							s.entries.every((entry, i) => entry.raw === entries[i].raw),
+							(fullProfile
+								? s.profile?.source === (feed?.text ?? text)
+								: !s.profile) &&
+							sameConfigurations(s.entries, entries),
 				)
 			)
 				throw Error("duplicate");
