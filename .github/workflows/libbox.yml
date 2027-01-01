@@ -16,6 +16,7 @@ jobs:
     outputs:
       full: ${{ steps.scope.outputs.full }}
       prior: ${{ steps.reuse.outputs.prior }}
+      windows_reused: ${{ steps.reuse.outputs.windows }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with: {fetch-depth: 0, persist-credentials: false}
@@ -225,7 +226,7 @@ jobs:
             PLOOM_EXPECT_ARM32=1 timeout 240s node apps/client/e2e/android-vpn.mjs
   windows-proxy:
     needs: scope
-    if: needs.scope.outputs.prior == ''
+    if: needs.scope.outputs.windows_reused != 'true'
     permissions: {contents: read, actions: read}
     runs-on: windows-2022
     timeout-minutes: 45
