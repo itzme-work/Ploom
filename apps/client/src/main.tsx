@@ -1,3 +1,4 @@
+import { stopCommand } from "./stop-command";
 import { useConfirmation } from "./subscriptions/confirm";
 import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -92,9 +93,9 @@ function App() {
 	}, [tunnel, proxyPort, online, selectedServer?.id]);
 	const [notificationMissing, setNotificationMissing] = useState(false);
 	const [requesting, request] = useState(false);
-	const stopping = ["local-process", "starting", "tunnel-open"].includes(
-		tunnel,
-	);
+	const stopAction = stopCommand(tunnel);
+	const stopping = !!stopAction;
+	const connectionBusy = useRef(false);
 	useEffect(() => {
 		if (!android && !windows) return;
 		let alive = true;
@@ -258,12 +259,12 @@ function App() {
 			))
 		)
 			return;
+		if (connectionBusy.current) return;
+		connectionBusy.current = true;
 		intended.current = stopping ? "" : (selectedServer?.id ?? "");
 		request(true);
 		try {
-			if (windows && stopping) await invoke("proxy_stop");
-			else if (tunnel === "tunnel-open" || tunnel === "starting")
-				await invoke("tunnel_stop");
+			if (stopAction) await invoke(stopAction);
 			else {
 				const command = android ? "tunnel_start" : "proxy_start";
 				const raw = selectedServer?.raw;
@@ -298,6 +299,13 @@ function App() {
 			}
 			msg("");
 		} catch (reason) {
+			if (stopAction)
+				return msg(
+					t(
+						"Отключение не завершено. Повторите попытку.",
+						"Disconnect incomplete. Please retry.",
+					),
+				);
 			const code = String(reason);
 			if (code !== "dns" && code !== "network") intended.current = "";
 			if (code === "conflict")
@@ -335,6 +343,7 @@ function App() {
 						),
 			);
 		} finally {
+			connectionBusy.current = false;
 			request(false);
 			refreshState((n) => n + 1);
 		}
@@ -610,33 +619,35 @@ function App() {
 								<Cloud size={54} />
 							</button>
 							<h2>
-								{probeMs !== undefined && online && !requesting && stopping
-									? t(
-											"Подключено · проверено HTTPS",
-											"Connected · HTTPS verified",
-										)
-									: requesting && retry > 0
-										? t("Переподключение", "Reconnecting")
-										: requesting
-											? stopping
-												? t("Отключение…", "Disconnecting…")
-												: t("Подключение…", "Connecting…")
-											: tunnel === "local-process"
-												? (systemProxy
-														? t("Системный прокси", "System proxy")
-														: t("Локальный прокси", "Local proxy")) +
-													" · 127.0.0.1:" +
-													proxyPort
-												: tunnel === "tunnel-open"
-													? t(
-															"TUN открыт · связь не проверена",
-															"TUN open · connectivity unverified",
-														)
-													: tunnel === "starting"
-														? t("Подготовка", "Preparing")
-														: tunnel === "error" || tunnel === "revoked"
-															? t("Ошибка VPN", "VPN error")
-															: t("Отключено", "Disconnected")}
+								{tunnel === "cleanup"
+									? t("Завершение отключения…", "Finishing disconnect…")
+									: probeMs !== undefined && online && !requesting && stopping
+										? t(
+												"Подключено · проверено HTTPS",
+												"Connected · HTTPS verified",
+											)
+										: requesting && retry > 0
+											? t("Переподключение", "Reconnecting")
+											: requesting
+												? stopping
+													? t("Отключение…", "Disconnecting…")
+													: t("Подключение…", "Connecting…")
+												: tunnel === "local-process"
+													? (systemProxy
+															? t("Системный прокси", "System proxy")
+															: t("Локальный прокси", "Local proxy")) +
+														" · 127.0.0.1:" +
+														proxyPort
+													: tunnel === "tunnel-open"
+														? t(
+																"TUN открыт · связь не проверена",
+																"TUN open · connectivity unverified",
+															)
+														: tunnel === "starting"
+															? t("Подготовка", "Preparing")
+															: tunnel === "error" || tunnel === "revoked"
+																? t("Ошибка VPN", "VPN error")
+																: t("Отключено", "Disconnected")}
 							</h2>
 							<p>
 								{selectedServer

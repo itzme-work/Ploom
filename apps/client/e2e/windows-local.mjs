@@ -114,6 +114,10 @@ try {
     else await page.getByRole("button",{name:"Disconnect",exact:true}).click()
     await expect.poll(routeCount,{timeout:15000}).toBe(0)
     if(!crashTun)await expect(page.getByRole("heading",{name:"Disconnected"})).toBeVisible()
+    if(!crashTun) {
+      await page.evaluate(()=>Promise.all([1,2].map(()=>window.__TAURI_INTERNALS__.invoke("tunnel_stop"))))
+      expect(await routeCount()).toBe(0)
+    }
     console.log("TUN provider challenge and route cleanup verified:",process.argv[3])
   }else{
   const heading=page.getByRole('heading',{name:system?/System proxy.*127\.0\.0\.1/:/Local proxy.*127\.0\.0\.1/})

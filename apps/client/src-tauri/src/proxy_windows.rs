@@ -17,7 +17,9 @@ use windows_sys::Win32::System::JobObjects::*;
 struct Session {
     child: Child,
     port: u16,
-    _job: OwnedHandle,
+    generation: std::sync::Arc<()>,
+    job: Option<OwnedHandle>,
+    elevating: bool,
     tunnel: Option<OwnedHandle>,
     started: std::time::Instant,
     sample: Option<(std::time::Instant, u64, u64)>,
@@ -160,10 +162,8 @@ fn start(
         return Err("integrity".into());
     }
     let mut slot = SESSION.lock().map_err(|_| "state")?;
-    if let Some(old) = slot.as_mut() {
-        if old.child.try_wait().map_err(|_| "state")?.is_none() {
-            return Err("busy".into());
-        }
+    if slot.is_some() {
+        return Err("busy".into());
     }
     let port = TcpListener::bind(("127.0.0.1", 0))
         .map_err(|_| "port")?
@@ -234,54 +234,131 @@ fn start(
             })
             .map_err(|_| "supervisor")?;
     }
-    let tunnel = if tun {
-        if counters(child.id()).is_some() {
-            return Err("conflict".into());
-        }
-        Some(elevate(
-            path.parent().ok_or("path")?,
-            child.id(),
-            port,
-            endpoint,
-        )?)
-    } else {
-        None
-    };
+    let pid = child.id();
+    if tun && counters(pid).is_some() {
+        return Err("conflict".into());
+    }
     *slot = Some(Session {
         started: std::time::Instant::now(),
         sample: None,
-        tunnel,
+        tunnel: None,
         system,
         child,
         port,
-        _job: owner,
+        generation: std::sync::Arc::new(()),
+        job: Some(owner),
+        elevating: tun,
     });
-    Ok(())
-}
-#[tauri::command]
-pub fn proxy_stop() -> Result<(), String> {
-    let mut slot = SESSION.lock().map_err(|_| "state")?;
-    if let Some(mut s) = slot.take() {
-        drop(s._job);
-        s.child.wait().map_err(|_| "stop")?;
-        if let Some(handle) = s.tunnel {
-            if unsafe {
-                windows_sys::Win32::System::Threading::WaitForSingleObject(
-                    handle.as_raw_handle(),
-                    5000,
-                )
-            } != 0
-            {
-                return Err("cleanup".into());
+    // Reserve the session, but never keep its mutex across ShellExecuteExW.
+    drop(slot);
+    if tun {
+        let result = path
+            .parent()
+            .ok_or_else(|| "path".to_string())
+            .and_then(|dir| elevate(dir, pid, port, endpoint));
+        let mut slot = SESSION.lock().map_err(|_| "state")?;
+        let s = slot
+            .as_mut()
+            .filter(|s| s.child.id() == pid)
+            .ok_or("state")?;
+        s.elevating = false;
+        s.started = std::time::Instant::now();
+        match result {
+            Ok(handle) => s.tunnel = Some(handle),
+            Err(error) => {
+                s.begin_stop();
+                return Err(error);
             }
         }
     }
     Ok(())
 }
+
+impl Session {
+    fn begin_stop(&mut self) {
+        // Closing the job asks the supervisor to stop. Keep the process handles
+        // until both exits have been observed, even if a caller times out.
+        drop(self.job.take());
+        drop(self.system.take());
+    }
+    fn finished(&mut self) -> Result<bool, String> {
+        if self.elevating || self.child.try_wait().map_err(|_| "stop")?.is_none() {
+            return Ok(false);
+        }
+        if let Some(handle) = &self.tunnel {
+            match unsafe {
+                windows_sys::Win32::System::Threading::WaitForSingleObject(
+                    handle.as_raw_handle(),
+                    0,
+                )
+            } {
+                0 => {}
+                258 => return Ok(false),
+                _ => return Err("cleanup".into()),
+            }
+            if counters(self.child.id()).is_some()
+                && std::net::UdpSocket::bind(("172.29.89.1", 0)).is_ok()
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+async fn stop(timeout: std::time::Duration) -> Result<(), String> {
+    let deadline = std::time::Instant::now() + timeout;
+    let mut target = None;
+    loop {
+        {
+            let mut slot = SESSION.lock().map_err(|_| "state")?;
+            let Some(s) = slot.as_mut() else {
+                return Ok(());
+            };
+            if !std::sync::Arc::ptr_eq(
+                target.get_or_insert_with(|| s.generation.clone()),
+                &s.generation,
+            ) {
+                return Ok(());
+            }
+            s.begin_stop();
+            if s.finished()? {
+                *slot = None;
+                return Ok(());
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err("cleanup".into());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
 #[tauri::command]
-pub fn proxy_state() -> Result<serde_json::Value, String> {
+pub async fn proxy_stop() -> Result<(), String> {
+    stop(std::time::Duration::from_secs(5)).await
+}
+#[tauri::command]
+pub async fn tunnel_stop() -> Result<(), String> {
+    proxy_stop().await
+}
+
+#[tauri::command]
+pub async fn proxy_state() -> Result<serde_json::Value, String> {
+    read_state()
+}
+fn read_state() -> Result<serde_json::Value, String> {
     let mut slot = SESSION.lock().map_err(|_| "state")?;
     if let Some(s) = slot.as_mut() {
+        if s.job.is_none() {
+            if !s.finished().unwrap_or(false) {
+                return Ok(serde_json::json!({"state":"cleanup"}));
+            }
+            *slot = None;
+            return Ok(serde_json::json!({"state":"idle"}));
+        }
+        if s.elevating {
+            return Ok(serde_json::json!({"state":"starting"}));
+        }
         if s.child.try_wait().map_err(|_| "state")?.is_none() {
             let mut state = "local-process";
             let mut traffic = None;
@@ -296,8 +373,8 @@ pub fn proxy_state() -> Result<serde_json::Value, String> {
                 } == 0
                     || s.started.elapsed().as_secs() > 90 && current.is_none()
                 {
-                    *slot = None;
-                    return Ok(serde_json::json!({"state":"error"}));
+                    s.begin_stop();
+                    return Ok(serde_json::json!({"state":"cleanup"}));
                 }
                 state = if let Some((tx, rx)) = current {
                     let now = std::time::Instant::now();
@@ -325,6 +402,10 @@ pub fn proxy_state() -> Result<serde_json::Value, String> {
             return Ok(
                 serde_json::json!({"state":state,"traffic":traffic,"system":s.system.is_some(),"port":s.port,"elapsed":s.started.elapsed().as_secs()}),
             );
+        }
+        s.begin_stop();
+        if !s.finished().unwrap_or(false) {
+            return Ok(serde_json::json!({"state":"cleanup"}));
         }
         *slot = None;
         return Ok(serde_json::json!({"state":"error"}));
@@ -371,4 +452,39 @@ pub async fn proxy_probe() -> Result<u64, String> {
         return Err("response".into());
     }
     Ok(start.elapsed().as_millis() as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn stop_during_uac_and_timeout_preserves_ownership() {
+        let child = Command::new("cmd.exe")
+            .args(["/C", "exit 0"])
+            .spawn()
+            .unwrap();
+        *SESSION.lock().unwrap() = Some(Session {
+            generation: std::sync::Arc::new(()),
+            job: Some(job().unwrap()),
+            elevating: true,
+            child,
+            port: 0,
+            sample: None,
+            system: None,
+            started: std::time::Instant::now(),
+            tunnel: None,
+        });
+        assert_eq!(read_state().unwrap()["state"], "starting");
+        assert!(stop(std::time::Duration::ZERO).await.is_err());
+        assert_eq!(read_state().unwrap()["state"], "cleanup");
+        {
+            let mut slot = SESSION.lock().unwrap();
+            let s = slot.as_mut().unwrap();
+            s.elevating = false;
+            s.tunnel = Some(s.child.as_handle().try_clone_to_owned().unwrap());
+        }
+        tunnel_stop().await.unwrap();
+        tunnel_stop().await.unwrap();
+        assert!(SESSION.lock().unwrap().is_none());
+    }
 }
