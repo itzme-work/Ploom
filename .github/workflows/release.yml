@@ -199,7 +199,7 @@ jobs:
         with:
           name: ${{ inputs.mode == 'Build hotfix pair' && format('verified-{0}', matrix.version) || 'verified-release' }}
           path: deliver
-          retention-days: 3
+          retention-days: 14
           if-no-files-found: error
   windows:
     if: inputs.mode == 'Build hotfix pair'

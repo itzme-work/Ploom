@@ -2,7 +2,9 @@ name: Foundation
 on:
   push:
     branches: [main]
+    paths-ignore: ['scripts/cleanup-artifacts.py', 'scripts/test-cleanup.py', '.github/workflows/cleanup-artifacts.yml', 'docs/artifact-retention.md']
   pull_request:
+    paths-ignore: ['scripts/cleanup-artifacts.py', 'scripts/test-cleanup.py', '.github/workflows/cleanup-artifacts.yml', 'docs/artifact-retention.md']
   workflow_dispatch:
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -63,6 +65,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ploom-windows-x64-debug
+          retention-days: 3
           path: apps/client/src-tauri/target/debug/bundle/nsis/*.exe
           if-no-files-found: error
   android:
@@ -94,6 +97,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ploom-android-arm64-debug
+          retention-days: 3
           path: apps/client/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
           if-no-files-found: error
   android-emulator:
