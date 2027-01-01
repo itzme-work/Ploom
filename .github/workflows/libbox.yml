@@ -9,14 +9,16 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
+  actions: read
 jobs:
   scope:
     runs-on: ubuntu-latest
     outputs:
       full: ${{ steps.scope.outputs.full }}
+      prior: ${{ steps.reuse.outputs.prior }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with: {fetch-depth: 2, persist-credentials: false}
+        with: {fetch-depth: 0, persist-credentials: false}
       - id: scope
         run: |
           full=true
@@ -24,7 +26,15 @@ jobs:
             full=false
           fi
           echo "full=$full" >> "$GITHUB_OUTPUT"
+      - id: reuse
+        name: Reuse unchanged native packages for Android harness fixes
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/reuse-vpn-checks.py
   build:
+    needs: scope
+    if: needs.scope.outputs.prior == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     steps:
@@ -98,13 +108,18 @@ jobs:
       matrix:
         sdk: ${{ fromJSON(needs.scope.outputs.full == 'true' && '["24","26","28","30","33","35","36","37.0"]' || '["35"]') }}
     needs: [build, scope]
+    if: "!cancelled() && needs.scope.result == 'success' && (needs.build.result == 'success' || needs.scope.outputs.prior != '')"
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with: {persist-credentials: false}
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with: {name: emulator-apk, path: packages}
+        with:
+          name: emulator-apk
+          path: packages
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.scope.outputs.prior || github.run_id }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with: {node-version: 22}
       - run: npm ci
@@ -196,6 +211,8 @@ jobs:
             adb shell dumpsys package work.itzme.ploom | grep 'primaryCpuAbi=armeabi-v7a'
             PLOOM_EXPECT_ARM32=1 timeout 240s node apps/client/e2e/android-vpn.mjs
   windows-proxy:
+    needs: scope
+    if: needs.scope.outputs.prior == ''
     permissions: {contents: read, actions: read}
     runs-on: windows-2022
     timeout-minutes: 45
