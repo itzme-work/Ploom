@@ -20,13 +20,13 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with: {fetch-depth: 0, persist-credentials: false}
+      - run: python3 scripts/test-vpn-ci.py
       - id: scope
-        run: |
-          full=true
-          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]] && git diff --quiet HEAD^1 HEAD -- apps/client/android apps/client/src-tauri/src apps/client/src-tauri/build.rs apps/client/src/connection scripts/engine-lab scripts/libbox scripts/android-smoke.sh ':(exclude)apps/client/src-tauri/src/*windows.rs' ':(exclude)scripts/engine-lab/android-installed.sh' ':(exclude)scripts/engine-lab/emulator-upgrade.sh'; then
-            full=false
-          fi
-          echo "full=$full" >> "$GITHUB_OUTPUT"
+        env:
+          BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: bash scripts/vpn-scope.sh >> "$GITHUB_OUTPUT"
       - id: reuse
         name: Reuse unchanged native packages for Android harness fixes
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
@@ -255,7 +255,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if gh api repos/itzme-work/Ploom/actions/artifacts/18357116503 --jq '.expired' | grep -qx false; then
+          artifact=repos/itzme-work/Ploom/actions/artifacts/18357116503
+          if gh api "$artifact" --jq '.expired' | grep -qx false; then
+            gh api "$artifact/zip" > "$RUNNER_TEMP/baseline.zip"
+            mkdir -p "$RUNNER_TEMP/baseline"
+            unzip -p "$RUNNER_TEMP/baseline.zip" Ploom.exe > "$RUNNER_TEMP/baseline/Ploom.exe"
             echo "available=true" >> "$GITHUB_OUTPUT"
           else
             echo "::warning::Signed 0.3.1 unavailable. Migration NOT tested."
@@ -263,12 +267,8 @@ jobs:
       - name: Install over signed 0.3.1 and reopen the encrypted library
         if: steps.prior.outputs.available == 'true'
         working-directory: apps/client
-        env:
-          GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          gh run download 53028544822 --repo itzme-work/Ploom -n official-Windows -D "$env:RUNNER_TEMP/baseline"
-          if ($LASTEXITCODE) { throw 'Signed baseline download failed' }
           if ((Get-FileHash "$env:RUNNER_TEMP/baseline/Ploom.exe").Hash -ne '8d8abad63341f6c3156589d50331a859e861436702055a9b1b87356c8269d494') { throw 'Incorrect signed baseline' }
           $dir = Join-Path $env:RUNNER_TEMP 'ploom-03-upgrade'
           $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $env:RUNNER_TEMP 'ploom-03-profile'

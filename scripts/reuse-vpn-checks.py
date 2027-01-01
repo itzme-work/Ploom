@@ -15,32 +15,50 @@ def command(*args):
 def api(path):
     return json.loads(command("gh", "api", "repos/"+os.environ["GITHUB_REPOSITORY"]+"/actions/"+path))
 
+def inputs(source):
+    # Preserve YAML scalar types and compare runner, matrix, env and all steps.
+    config = yaml.safe_load(source)
+    jobs = config.pop("jobs")
+    return config, (jobs["scope"], jobs["build"]), jobs["windows-proxy"]
+
 def find_run(pr):
-    runs = api("workflows/libbox.yml/runs?event=pull_request&per_page=20")
-    for run in runs["workflow_runs"]:
-        if run["status"] != "completed" or run["head_repository"]["full_name"] != os.environ["GITHUB_REPOSITORY"]:
-            continue
-        if not any(item["number"] == pr["number"] and item["base"]["sha"] == pr["base"]["sha"] for item in run["pull_requests"]):
-            continue
-        sha = run["head_sha"]
-        command("git","merge-base","--is-ancestor",sha,"HEAD")
-        changes = set(command("git","diff","--name-only",sha,pr["head"]["sha"]).splitlines())
-        if not changes <= allowed | windows_only:
-            continue
-        old = yaml.safe_load(command("git","show",sha+":"+workflow))["jobs"]
-        current = yaml.safe_load(Path(workflow).read_text())["jobs"]
-        if old["build"]["steps"] != current["build"]["steps"]:
-            continue
-        prefix = f'runs/{run["id"]}/'
-        passed = {j["name"] for j in api(prefix+"jobs")["jobs"] if j["conclusion"] == "success"}
-        if "build" not in passed:
-            continue
-        live = {a["name"] for a in api(prefix+"artifacts")["artifacts"] if not a["expired"] and a.get("digest")}
-        if {"emulator-apk","android-arm64-debug","libbox-arm64-source-and-library"} <= live:
-            windows = (not changes.intersection(windows_only) and "windows-proxy" in passed
-                       and "windows-x64-core-debug" in live
-                       and old["windows-proxy"]["steps"] == current["windows-proxy"]["steps"])
-            return run["id"], windows
+    current = inputs(Path(workflow).read_text())
+    for page in range(1, 4):
+        runs = api(f"workflows/libbox.yml/runs?event=pull_request&per_page=20&page={page}")["workflow_runs"]
+        for run in runs:
+            try:
+                result = candidate(pr, run, current)
+            except (KeyError, ValueError, TypeError, subprocess.SubprocessError, yaml.YAMLError):
+                # Missing history, deleted forks and incomplete artifacts are not evidence of a match.
+                continue
+            if result:
+                return result
+        if len(runs) < 20:
+            break
+
+def candidate(pr, run, current):
+    if run["status"] != "completed" or run["head_repository"]["full_name"] != os.environ["GITHUB_REPOSITORY"]:
+        return None
+    if not any(item["number"] == pr["number"] and item["base"]["sha"] == pr["base"]["sha"] for item in run["pull_requests"]):
+        return None
+    sha = run["head_sha"]
+    command("git","merge-base","--is-ancestor",sha,pr["head"]["sha"])
+    changes = set(command("git","diff","--name-only",sha,pr["head"]["sha"]).splitlines())
+    if not changes <= allowed | windows_only:
+        return None
+    old = inputs(command("git","show",sha+":"+workflow))
+    if old[:2] != current[:2]:
+        return None
+    prefix = f'runs/{run["id"]}/'
+    passed = {j["name"] for j in api(prefix+"jobs")["jobs"] if j["conclusion"] == "success"}
+    if "build" not in passed:
+        return None
+    live = {a["name"] for a in api(prefix+"artifacts")["artifacts"] if not a["expired"] and a.get("digest")}
+    if {"emulator-apk","android-arm64-debug","libbox-arm64-source-and-library"} <= live:
+        windows = (not changes.intersection(windows_only) and "windows-proxy" in passed
+                   and "windows-x64-core-debug" in live
+                   and old[2] == current[2])
+        return run["id"], windows
 
 if __name__ == "__main__":
     try:

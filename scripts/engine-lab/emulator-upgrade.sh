@@ -16,7 +16,13 @@ for apk in previous Ploom-vpn-emulator; do
 done
 unset FIXTURE_PASS
 # Remove only the preceding synthetic VPN fixture, before starting the upgrade pair.
-adb uninstall "$pkg" | grep -F Success
+packages=$(adb shell pm list packages "$pkg" | tr -d '\r')
+if grep -Fxq "package:$pkg" <<< "$packages"; then
+  adb uninstall "$pkg" | grep -Fx Success
+elif grep -qv '^package:' <<< "$packages" && [[ -n "$packages" ]]; then
+  echo 'Cannot determine installed packages' >&2
+  exit 1
+fi
 adb install "$tmp/previous.apk" | grep -F Success
 timeout 110 node apps/client/e2e/android-library.mjs create
 uid_before=$(adb shell pm list packages -U "$pkg")
