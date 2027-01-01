@@ -75,9 +75,9 @@ def variable_references(text):
 
 def references():
     refs = [git("rev-parse", "HEAD").strip()]
-    if os.getenv("GITHUB_ACTIONS") and api("git/ref/heads/main")["object"]["sha"] != refs[0]:
-        raise RuntimeError("main changed, rerun from current main")
     main = api("git/ref/heads/main")["object"]["sha"]
+    if os.getenv("GITHUB_ACTIONS") and main != refs[0]:
+        raise RuntimeError("main changed, rerun from current main")
     branches = set()
     text = []
     for pr in pages("pulls"):
@@ -146,22 +146,24 @@ def classify(artifacts, runs, versions, dependencies, now):
         elif name in DEBUG and r["path"] == ".github/workflows/foundation.yml" and r["event"] == "push":
             key = (branch, v, name)
             identity = (key, sha, a["digest"], a["size_in_bytes"])
-            duplicate = exact.get(identity)
-            if dt.datetime.fromisoformat(a["expires_at"].replace("Z", "+00:00")) > now + dt.timedelta(days=1):
-                exact.setdefault(identity, a)
+            retained = exact.setdefault(identity, [])
+            duplicate = next((copy for copy in retained
+                              if copy["workflow_run"]["id"] != rid
+                              and copy["expires_at"] >= a["expires_at"]
+                              and copy["created_at"] > a["created_at"]), None)
             newer = newest.setdefault(key, a)
-            if newer["created_at"] <= a["created_at"] or newer["workflow_run"]["id"] == rid:
-                reason = "latest successful debug"
-            elif dt.datetime.fromisoformat(a["created_at"].replace("Z", "+00:00")) > now - dt.timedelta(days=3):
+            if dt.datetime.fromisoformat(a["created_at"].replace("Z", "+00:00")) > now - dt.timedelta(days=3):
                 reason = "recent debug"
+            elif duplicate:
+                replacement = duplicate["id"]
+                reason = f"identical debug archive {replacement}"
+            elif newer is a:
+                reason = "latest successful debug"
             else:
-                if (duplicate and duplicate["expires_at"] >= a["expires_at"]
-                        and duplicate["workflow_run"]["id"] != rid
-                        and duplicate["created_at"] > a["created_at"]):
-                    replacement = duplicate["id"]
-                    reason = f"identical debug archive {replacement}"
-                else:
-                    reason = "newer build, equivalence unproven"
+                reason = "newer build, equivalence unproven"
+            # Never use a deletion candidate to protect another candidate.
+            if not replacement and dt.datetime.fromisoformat(a["expires_at"].replace("Z", "+00:00")) > now + dt.timedelta(days=1):
+                retained.append(a)
         purpose = ("debug installer" if name in DEBUG else
                    "signed packages or distribution materials" if r["path"].endswith("/release.yml") else
                    "engine testing and reuse" if r["path"].endswith("/libbox.yml") else "unknown")
@@ -243,11 +245,16 @@ def check_live(item, reserve):
         raise RuntimeError("artifact or run changed")
 
 
-def apply():
+def validated_request():
     ids = approval()
     expected = reviewed()
     if not set(ids) <= expected.keys() or len(ids) > LIMIT:
         raise ValueError("unreviewed ID or limit exceeded")
+    return ids, expected
+
+
+def apply():
+    ids, expected = validated_request()
     for ident in ids:
         rows, complete = inventory()
         if not complete or candidates(rows) != expected:
@@ -261,6 +268,9 @@ def apply():
 
 
 def main():
+    if sys.argv[1:] == ["--validate"]:
+        validated_request()
+        return
     if sys.argv[1:] == ["--apply"]:
         apply()
         return

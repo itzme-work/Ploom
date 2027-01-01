@@ -57,6 +57,23 @@ class Safety(unittest.TestCase):
             m["main"]()
         api.assert_not_called()
 
+    def test_alternate_replacement(self):
+        items = []
+        for i, (rid, expiry) in enumerate([(101, 5), (102, 7), (101, 4)], 1):
+            link = dict(id=rid, head_branch="main", head_sha="abcdef")
+            items.append(dict(self.art, id=1000+i, workflow_run=link,
+                              expires_at=f"2026-02-0{expiry}T00:00:00Z", created_at=f"2026-01-0{i}T00:00:00Z"))
+        rows = m["classify"](items, {101:self.run,102:self.run}, {"abcdef":"0.3.1"},
+                             self.deps, dt.datetime(2026,2,1,tzinfo=dt.timezone.utc))
+        self.assertEqual(rows[-1]["replacement"], 1002)
+        self.assertFalse(rows[1]["eligible"])
+
+    def test_workflow_gate(self):
+        workflow = Path(__file__).resolve().parents[1] / ".github/workflows/cleanup-artifacts.yml"
+        gate = workflow.read_text().split("  delete:\n")[1].split("runs-on:")[0]
+        for field in ["inputs.ids != ''", "inputs.report_run != ''", "github.event_name == 'workflow_dispatch'"]:
+            self.assertIn(field, gate)
+
     def test_numeric_boundaries(self):
         self.deps = (set(), [], "210012 31018", True)
         self.assertTrue(self.rows()[-1]["eligible"])

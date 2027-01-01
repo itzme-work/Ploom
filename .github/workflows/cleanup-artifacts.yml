@@ -31,6 +31,14 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with: {persist-credentials: false}
       - run: python3 scripts/test-cleanup.py
+      - name: Validate owner request against the read-only report
+        if: github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.run_attempt == '1' && inputs.ids != '' && inputs.report_run != '' && inputs.confirmation == 'DELETE' && github.ref == 'refs/heads/main' && github.repository == 'itzme-work/Ploom'
+        run: python3 scripts/cleanup-artifacts.py --validate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONFIRMATION: ${{ inputs.confirmation }}
+          IDS: ${{ inputs.ids }}
+          REPORT_RUN: ${{ inputs.report_run }}
   inventory:
     needs: check
     if: (github.event_name == 'schedule' || inputs.confirmation == '') && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.repository == 'itzme-work/Ploom'
@@ -55,7 +63,7 @@ jobs:
           if-no-files-found: error
   delete:
     needs: check
-    if: github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.run_attempt == '1' && inputs.confirmation == 'DELETE' && github.ref == 'refs/heads/main' && github.repository == 'itzme-work/Ploom'
+    if: github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.run_attempt == '1' && inputs.ids != '' && inputs.report_run != '' && inputs.confirmation == 'DELETE' && github.ref == 'refs/heads/main' && github.repository == 'itzme-work/Ploom'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions: {contents: read, actions: write, pull-requests: read, issues: read}
