@@ -258,8 +258,6 @@ jobs:
           artifact=repos/itzme-work/Ploom/actions/artifacts/18357116503
           if gh api "$artifact" --jq '.expired' | grep -qx false; then
             gh api "$artifact/zip" > "$RUNNER_TEMP/baseline.zip"
-            mkdir -p "$RUNNER_TEMP/baseline"
-            unzip -p "$RUNNER_TEMP/baseline.zip" Ploom.exe > "$RUNNER_TEMP/baseline/Ploom.exe"
             echo "available=true" >> "$GITHUB_OUTPUT"
           else
             echo "::warning::Signed 0.3.1 unavailable. Migration NOT tested."
@@ -269,6 +267,7 @@ jobs:
         working-directory: apps/client
         shell: pwsh
         run: |
+          Expand-Archive -LiteralPath "$env:RUNNER_TEMP/baseline.zip" -DestinationPath "$env:RUNNER_TEMP/baseline"
           if ((Get-FileHash "$env:RUNNER_TEMP/baseline/Ploom.exe").Hash -ne '8d8abad63341f6c3156589d50331a859e861436702055a9b1b87356c8269d494') { throw 'Incorrect signed baseline' }
           $dir = Join-Path $env:RUNNER_TEMP 'ploom-03-upgrade'
           $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $env:RUNNER_TEMP 'ploom-03-profile'
