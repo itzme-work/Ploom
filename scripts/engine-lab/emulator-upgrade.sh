@@ -24,7 +24,12 @@ require_empty_fixture() {
 }
 
 fixture_cert() {
-  "$tools" verify --print-certs "$1" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p'
+  # SDK 36 reports Signer #1, SDK 37 prefixes the signing scheme.
+  local digest
+  digest=$("$tools" verify --print-certs "$1" |
+    sed -En 's/^(Signer #1|V[23](\.[01])? Signer:) certificate SHA-256 digest: //p' | sort -u)
+  [[ "$digest" =~ ^[[:xdigit:]]{64}$ ]] || { echo "Missing or ambiguous APK signer" >&2; return 1; }
+  printf '%s\n' "$digest"
 }
 
 verify_fixture() {
@@ -34,7 +39,7 @@ verify_fixture() {
   [[ "$installed" =~ ^package:/data/app/[-a-zA-Z0-9_.=/~]+/base\.apk$ ]]
   adb pull "${installed#package:}" "$tmp/installed.apk" >/dev/null
   digest=$(fixture_cert "$tmp/installed.apk")
-  [[ "$digest" =~ ^[[:xdigit:]]{64}$ && "$digest" == "$(fixture_cert "$1")" ]]
+  [[ "$digest" =~ ^[[:xdigit:]]{64}$ && "$digest" == "$(fixture_cert "$1")" ]] || { echo "Fixture signer mismatch" >&2; return 1; }
   cmp -s "$tmp/installed.apk" "$1"
 }
 

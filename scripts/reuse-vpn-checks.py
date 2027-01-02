@@ -23,6 +23,7 @@ def inputs(source):
 
 def find_run(pr):
     current = inputs(Path(workflow).read_text())
+    android = windows = None
     for page in range(1, 4):
         runs = api(f"workflows/libbox.yml/runs?event=pull_request&per_page=20&page={page}")["workflow_runs"]
         for run in runs:
@@ -32,9 +33,13 @@ def find_run(pr):
                 # Missing history, deleted forks and incomplete artifacts are not evidence of a match.
                 continue
             if result:
-                return result
+                android = android or result[0]
+                windows = windows or result[1]
+                if android and windows:
+                    return android, windows
         if len(runs) < 20:
             break
+    return (android, windows) if android or windows else None
 
 def candidate(pr, run, current):
     if run["status"] != "completed" or run["head_repository"]["full_name"] != os.environ["GITHUB_REPOSITORY"]:
@@ -51,14 +56,11 @@ def candidate(pr, run, current):
         return None
     prefix = f'runs/{run["id"]}/'
     passed = {j["name"] for j in api(prefix+"jobs")["jobs"] if j["conclusion"] == "success"}
-    if "build" not in passed:
-        return None
     live = {a["name"] for a in api(prefix+"artifacts")["artifacts"] if not a["expired"] and a.get("digest")}
-    if {"emulator-apk","android-arm64-debug","libbox-arm64-source-and-library"} <= live:
-        windows = (not changes.intersection(windows_only) and "windows-proxy" in passed
-                   and "windows-x64-core-debug" in live
-                   and old[2] == current[2])
-        return run["id"], windows
+    android = "build" in passed and {"emulator-apk", "android-arm64-debug", "libbox-arm64-source-and-library"} <= live
+    windows = (not changes.intersection(windows_only) and "windows-proxy" in passed
+               and "windows-x64-core-debug" in live and old[2] == current[2])
+    return run["id"] if android else None, run["id"] if windows else None
 
 if __name__ == "__main__":
     try:
@@ -69,7 +71,10 @@ if __name__ == "__main__":
         if prior:
             prior, windows = prior
             with open(os.environ["GITHUB_OUTPUT"],"a") as out:
-                print(f"prior={prior}",file=out)
-                print(f"windows={str(windows).lower()}",file=out)
+                if prior:
+                    print(f"prior={prior}",file=out)
+                print(f"windows={str(bool(windows)).lower()}",file=out)
             with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as out:
-                print(f"Unchanged Android debug packages from [run {prior}](https://github.com/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{prior}).",file=out)
+                for platform, source in (("Android", prior), ("Windows", windows)):
+                    if source:
+                        print(f"Unchanged {platform} debug packages from [run {source}](https://github.com/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{source}).",file=out)

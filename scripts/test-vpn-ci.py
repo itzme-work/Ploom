@@ -69,13 +69,17 @@ class Checks(unittest.TestCase):
                    head_sha="old", pull_requests=[pr])
         pages = []
         def api(url):
+            if url == "runs/456/jobs":
+                return dict(jobs=[dict(name="windows-proxy", conclusion="success")])
+            if url == "runs/456/artifacts":
+                return dict(artifacts=[dict(name="windows-x64-core-debug",expired=False,digest="ok")])
             if url.endswith("/jobs"):
                 return dict(jobs=[dict(name="build", conclusion="success")])
             if url.endswith("/artifacts"):
                 return dict(artifacts=[dict(name=n, expired=False, digest="ok") for n in
                     ("emulator-apk", "android-arm64-debug", "libbox-arm64-source-and-library")])
             pages.append(url)
-            return dict(workflow_runs=[{}]*20 if url.endswith("page=1") else [dict(run, head_sha="bad"), run])
+            return dict(workflow_runs=[{}]*20 if url.endswith("page=1") else [dict(run, head_sha="bad"), dict(run,id=456), run])
 
         def git(_, op, *args):
             if "bad" in args:
@@ -83,12 +87,31 @@ class Checks(unittest.TestCase):
             return workflow if op == "show" else ""
 
         with patch.dict(find_run.__globals__, api=api, command=git):
-            self.assertEqual(find_run(pr), (123, False))
+            self.assertEqual(find_run(pr), (123, 456))
             self.assertEqual(len(pages), 2)
+        for path in reuse["windows_only"]:
+            def diff(*args):
+                return path if args[1] == "diff" else git(*args)
+            with patch.dict(find_run.__globals__, api=api, command=diff):
+                self.assertEqual(find_run(pr), (123, None))
         missing = Mock(return_value=dict(workflow_runs=[{}]*20))
         with patch.dict(find_run.__globals__, api=missing):
             self.assertIsNone(find_run(pr))
             self.assertEqual(missing.call_count, 3)
+
+    def test_signer_formats(self):
+        for prefix, valid in [("Signer #1",True), ("V2 Signer:",True), ("V3.0 Signer:",True),
+                              ("V3.1 Signer:",True), ("Unrecognized",False), ("invalid",False)]:
+            result = subprocess.run(["bash","-c", """
+source scripts/engine-lab/emulator-upgrade.sh
+tools=signer
+signer(){
+  [[ $prefix != invalid ]] || return 1
+  printf '%s certificate SHA-256 digest: %064d\\n' "$prefix" 1
+}
+fixture_cert fixture
+"""], env=dict(os.environ, prefix=prefix), capture_output=True)
+            self.assertEqual(result.returncode == 0,valid,prefix)
 
     def test_emulator_precondition(self):
         script = Path("scripts/engine-lab/emulator-upgrade.sh")
