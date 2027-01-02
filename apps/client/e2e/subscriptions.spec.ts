@@ -82,3 +82,22 @@ test('clipboard is read only on request and imports into the home list',async({p
  await page.getByRole('button',{name:'Home',exact:true}).first().click()
  await expect(page.getByText('Lab',{exact:true}).first()).toBeVisible()
 })
+test('bulk clipboard requires a decision before writing the library',async({page})=>{
+ await page.addInitScript(()=>Object.defineProperty(navigator,'clipboard',{value:{
+  readText:async()=> 'http://one.invalid:8080#Alpha\nhttp://two.invalid:8080#Beta'
+ }}))
+ await page.goto('/')
+ await page.getByRole('button',{name:'Subscriptions',exact:true}).first().click()
+ await page.getByLabel('Library password').fill('temporary fixture password')
+ await page.getByRole('button',{name:'Unlock'}).click()
+ await expect(page.getByLabel('Library password')).toHaveCount(0)
+ await page.getByRole('button',{name:'Paste',exact:true}).click()
+ const commit=page.getByRole('button',{name:'Import (2)',exact:true})
+ await expect(commit).toBeVisible()
+ await expect(page.getByRole('heading',{name:'Local subscription'})).toHaveCount(0)
+ await commit.click()
+ await expect(page.getByText('Servers added: 2')).toBeVisible()
+ await page.getByRole('button',{name:'Servers',exact:true}).click()
+ await page.getByRole('combobox',{name:'Sort',exact:true}).selectOption('favorite')
+ await expect(page.getByRole('combobox',{name:'Sort',exact:true})).toHaveValue('favorite')
+})

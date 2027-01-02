@@ -43,12 +43,19 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
-        "disconnect" => {
-            let _ = super::proxy_windows::proxy_stop();
-        }
-        "quit" => {
-            let _ = super::proxy_windows::proxy_stop();
-            app.exit(0);
+        "disconnect" | "quit" => {
+            let quit = event.id().as_ref() == "quit";
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if super::proxy_windows::proxy_stop().await.is_ok() {
+                    if quit {
+                        app.exit(0);
+                    }
+                } else if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+            });
         }
         _ => {}
     })

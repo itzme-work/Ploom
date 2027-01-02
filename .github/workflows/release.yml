@@ -64,6 +64,7 @@ jobs:
         run: |
           ./scripts/windows-core/build.ps1
           "PLOOM_CORE_SHA256=$env:PLOOM_CORE_SHA256" >> $env:GITHUB_ENV
+          "PLOOM_TUN_SHA256=$env:PLOOM_TUN_SHA256" >> $env:GITHUB_ENV
           '{"bundle":{"resources":["engine/*"]}}' | Set-Content apps/client/src-tauri/engine-config.json -Encoding utf8NoBOM
       - if: runner.os == 'Windows'
         env:

@@ -27,3 +27,12 @@ if ($LASTEXITCODE) { throw 'Windows linked-module licenses missing' }
 Pop-Location
 Copy-Item LICENSES/GPL-3.0.txt,LICENSES/sing-box-1.14.4.txt,LICENSES/Apache-2.0.txt,LICENSES/Wintun-0.14.1.txt,LICENSES/Wintun-Go-MIT.txt,NOTICE $engine
 $env:PLOOM_CORE_SHA256 = (Get-FileHash "$engine/sing-box.exe").Hash.ToLowerInvariant()
+# The helper has no Tauri/WebView runtime. Use the same pinned vendor tree.
+$helper = New-Item -Type Directory "$checkout/cmd/ploom-tun"
+Copy-Item scripts/windows-core/helper/main_windows.go $helper
+(Get-Content scripts/windows-core/component/wintun.go -Raw).Replace('package component','package main') | Set-Content "$helper/wintun.go" -Encoding utf8NoBOM
+Push-Location $checkout
+go build -mod=vendor -trimpath -buildvcs=false -ldflags "-s -w -H=windowsgui -X main.coreHash=$env:PLOOM_CORE_SHA256" -o "$engine/ploom-tun.exe" ./cmd/ploom-tun
+if ($LASTEXITCODE) { throw 'TUN supervisor build failed' }
+Pop-Location
+$env:PLOOM_TUN_SHA256 = (Get-FileHash "$engine/ploom-tun.exe").Hash.ToLowerInvariant()

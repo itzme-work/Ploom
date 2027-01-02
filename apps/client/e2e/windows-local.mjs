@@ -37,6 +37,12 @@ const provider=createServer(s=>{
 })
 await new Promise(resolve=>provider.listen(0,host,resolve))
 const coreCrash=process.argv[3]==="core-crash"
+const crashTun=process.argv[3]==='tun-crash'
+const tun=crashTun || process.argv[3]==='tun-ui'
+if(tun)process.env.PLOOM_TEST_ROUTE='1'
+const routeCount=async()=>Number((await run('powershell.exe',['-NoProfile','-Command',
+  "@(Get-NetRoute -DestinationPrefix '192.0.2.90/32' -ErrorAction SilentlyContinue).Count; exit 0"])).stdout.trim())
+if(tun)expect(await routeCount()).toBe(0)
 const system=coreCrash || process.argv[3]==="system"
 const systemSettings=async()=>JSON.parse((await run("powershell.exe",["-NoProfile","-Command",
   "$v=Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'; ConvertTo-Json -Compress -InputObject @($v.ProxyEnable,$v.ProxyServer)"
@@ -77,15 +83,54 @@ try {
   await expect(page.getByRole('button',{name:'Select',exact:true})).toHaveAttribute('aria-pressed','true')
   await page.getByRole('button',{name:'Home',exact:true}).click()
   await expect(page.getByText(fixture?/fixture · vless/i:datagrams?/fixture · (ss|shadowsocks)/i:/fixture · http/i)).toBeVisible()
+  if(tun)await page.getByRole('combobox',{name:'Windows mode'}).selectOption('tun')
   if(system)await page.getByRole('combobox',{name:'Windows mode'}).selectOption('system')
+  const connectSelected=async()=>{
   await page.getByRole('button',{name:'Connect',exact:true}).click()
   const confirm=page.getByRole('button',{name:'Confirm',exact:true})
+  if(tun){
+    await expect(page.getByText(/Ploom downloads Wintun/)).toBeVisible()
+    await confirm.click()
+  }
   try {await expect(confirm).toBeVisible({timeout:10000})} catch(error){
     console.error('Synthetic profile, native state:',await page.evaluate(async()=>{
       try {return await window.__TAURI_INTERNALS__.invoke('proxy_state')}catch(e){return String(e)}
     }),'UI:',await page.locator('main').innerText());throw error
   }
   await confirm.click()
+  }
+  await connectSelected()
+  if(tun){
+    try {
+      await expect.poll(routeCount,{timeout:90000,intervals:[1500]}).toBe(1)
+    } catch (err) {
+      const state=await page.evaluate(async()=> (await window.__TAURI_INTERNALS__.invoke('proxy_state')).state)
+      const conflict=await page.getByText('PloomVPN interface already in use.').count()
+      console.error('TUN fixture readiness', {state,conflict})
+      throw err
+    }
+    await expect(page.getByRole("heading",{name:/TUN open/})).toBeVisible()
+    const {stdout}=await run("curl.exe",["--silent","--fail","--noproxy","*","--max-time","10","http://192.0.2.90:18081/"+token])
+    expect(stdout).toBe(token)
+    expect(visits).toBe(1)
+    if(crashTun)app.kill()
+    else await page.getByRole("button",{name:"Disconnect",exact:true}).click()
+    await expect.poll(routeCount,{timeout:15000}).toBe(0)
+    if(!crashTun)await expect(page.getByRole("heading",{name:"Disconnected"})).toBeVisible()
+    if(!crashTun) {
+      await page.evaluate(()=>Promise.all([1,2].map(()=>window.__TAURI_INTERNALS__.invoke("tunnel_stop"))))
+      expect(await routeCount()).toBe(0)
+      await connectSelected()
+      await expect.poll(routeCount,{timeout:90000,intervals:[1500]}).toBe(1)
+      const again=await run("curl.exe",["--silent","--fail","--noproxy","*","--max-time","10","http://192.0.2.90:18081/"+token])
+      expect(again.stdout).toBe(token)
+      expect(visits).toBe(2)
+      await page.getByRole("button",{name:"Disconnect",exact:true}).click()
+      await expect.poll(routeCount,{timeout:15000}).toBe(0)
+      await expect(page.getByRole("heading",{name:"Disconnected"})).toBeVisible()
+    }
+    console.log("TUN provider challenge and route cleanup verified:",process.argv[3])
+  }else{
   const heading=page.getByRole('heading',{name:system?/System proxy.*127\.0\.0\.1/:/Local proxy.*127\.0\.0\.1/})
   await expect(heading).toBeVisible()
   const port=Number((await heading.innerText()).split(':').at(-1))
@@ -113,8 +158,8 @@ try {
     expect((await run('powershell.exe',['-NoProfile','-Command',cmd],{timeout:15000})).stdout.trim()).toBe(token)
     expect(visits).toBe(2)
   }
+  const cdp=coreCrash ? await ctx.newCDPSession(page) : null
   if(coreCrash){
-    const cdp=await ctx.newCDPSession(page)
     await cdp.send('Page.setWebLifecycleState',{state:'frozen'})
     const stopCore=`$cores=@(Get-CimInstance Win32_Process -Filter "Name='sing-box.exe' AND ParentProcessId=${app.pid}"); if ($cores.Count -ne 1) { throw 'Expected exactly one Ploom core' }; Stop-Process -Id $cores[0].ProcessId -Force -ErrorAction Stop`
     await run('powershell.exe',['-NoProfile','-Command',stopCore])
@@ -125,6 +170,20 @@ try {
     s.on('error',()=>resolve(false))
   })).toBe(false)
   if(system)await expect.poll(systemSettings,{timeout:10000}).toEqual(baseline)
+  if(coreCrash){
+    await cdp.send('Page.setWebLifecycleState',{state:'active'})
+    await expect(page.getByRole('button',{name:'Connect',exact:true})).toBeEnabled({timeout:15000})
+    await connectSelected()
+    await expect(heading).toBeVisible()
+    const reply=await run('powershell.exe',['-NoProfile','-Command',
+      "(New-Object Net.WebClient).DownloadString('http://192.0.2.90:18081/"+token+"')"],{timeout:15000})
+    expect(reply.stdout.trim()).toBe(token)
+    expect(visits).toBe(3)
+    await page.getByRole('button',{name:'Disconnect',exact:true}).click()
+    await expect.poll(systemSettings,{timeout:10000}).toEqual(baseline)
+    console.log('System proxy reconnect after core crash verified')
+  }
+  }
 } finally {
   app.kill();reality?.stdin.end();datagrams?.close();provider.close()
   if(browser)await browser.close().catch(()=>{})

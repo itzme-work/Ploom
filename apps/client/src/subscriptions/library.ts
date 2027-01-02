@@ -163,3 +163,16 @@ export function refreshEntries(
 		removed: [...archive.values()].sort((a, b) => b.at - a.at).slice(0, 250),
 	};
 }
+
+// Compare the complete configurations including credentials, independent of UI order.
+export function sameConfigurations(a: readonly Pick<Entry,"raw">[], b: readonly Pick<Entry,"raw">[]) {
+    if (a.length !== b.length) return false;
+    const counts = new Map<string,number>();
+    for(const {raw} of a) counts.set(raw,(counts.get(raw)??0)+1);
+    for(const {raw} of b) {
+        const count=counts.get(raw);
+        if(!count) return false;
+        counts.set(raw,count-1);
+    }
+    return true;
+}

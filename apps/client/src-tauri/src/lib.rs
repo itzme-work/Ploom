@@ -58,6 +58,7 @@ pub fn run() {
             proxy_windows::proxy_probe,
             proxy_windows::proxy_start,
             proxy_windows::proxy_stop,
+            proxy_windows::tunnel_stop,
             proxy_windows::proxy_state,
             windows::library_key,
             windows::install_update,

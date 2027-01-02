@@ -14,7 +14,13 @@ import {
 	useLibrary,
 	type Feed,
 } from "./manager";
-import { reconcile, usage, type Entry, type Subscription } from "./library";
+import {
+	sameConfigurations,
+	reconcile,
+	usage,
+	type Entry,
+	type Subscription,
+} from "./library";
 import { MAX_BYTES, type Preview } from "./parser";
 import { open, seal } from "./vault";
 
@@ -151,6 +157,7 @@ export function Subscriptions({
 		setName(resolvedName);
 		if (
 			quick &&
+			(remote || p.servers.length === 1) &&
 			unlocked &&
 			p.servers.length &&
 			!p.invalid &&
@@ -186,8 +193,10 @@ export function Subscriptions({
 					url
 						? s.url === url
 						: !s.url &&
-							s.entries.length === entries.length &&
-							s.entries.every((entry, i) => entry.raw === entries[i].raw),
+							(fullProfile
+								? s.profile?.source === (feed?.text ?? text)
+								: !s.profile) &&
+							sameConfigurations(s.entries, entries),
 				)
 			)
 				throw Error("duplicate");
@@ -866,14 +875,16 @@ export function Servers({
 		);
 		if (sort !== "manual")
 			rows.sort((a, b) =>
-				sort === "name"
-					? (a.e.alias ?? a.e.name).localeCompare(b.e.alias ?? b.e.name)
-					: sort === "sub"
-						? a.sub.name.localeCompare(b.sub.name)
-						: sort === "date"
-							? b.e.added - a.e.added
-							: (a.e.diagnosis?.ms ?? Infinity) -
-								(b.e.diagnosis?.ms ?? Infinity),
+				sort === "favorite"
+					? Number(!!b.e.favorite) - Number(!!a.e.favorite)
+					: sort === "name"
+						? (a.e.alias ?? a.e.name).localeCompare(b.e.alias ?? b.e.name)
+						: sort === "sub"
+							? a.sub.name.localeCompare(b.sub.name)
+							: sort === "date"
+								? b.e.added - a.e.added
+								: (a.e.diagnosis?.ms ?? Infinity) -
+									(b.e.diagnosis?.ms ?? Infinity),
 			);
 		return rows;
 	}, [all, fav, country, protocol, subId, availability, query, sort]);
@@ -1033,27 +1044,31 @@ export function Servers({
 				<label>
 					{t("Сортировка", "Sort")}
 					<select value={sort} onChange={(e) => order(e.target.value)}>
-						{["manual", "name", "latency", "date", "sub"].map((v, i) => (
-							<option key={v} value={v}>
-								{
-									(ru
-										? [
-												"Вручную",
-												"Название",
-												"Задержка TCP",
-												"Дата",
-												"Подписка",
-											]
-										: [
-												"Manual",
-												"Name",
-												"TCP latency",
-												"Date",
-												"Subscription",
-											])[i]
-								}
-							</option>
-						))}
+						{["manual", "name", "latency", "date", "sub", "favorite"].map(
+							(v, i) => (
+								<option key={v} value={v}>
+									{
+										(ru
+											? [
+													"Вручную",
+													"Название",
+													"Задержка TCP",
+													"Дата",
+													"Подписка",
+													"Сначала избранные",
+												]
+											: [
+													"Manual",
+													"Name",
+													"TCP latency",
+													"Date",
+													"Subscription",
+													"Favorites first",
+												])[i]
+									}
+								</option>
+							),
+						)}
 					</select>
 				</label>
 				<label>

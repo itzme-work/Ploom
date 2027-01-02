@@ -1,5 +1,6 @@
 // Installed Android 15 emulator APK. This fixture only accepts CONNECT to one synthetic destination.
-import { _android as android, expect } from '@playwright/test'
+import { expect } from '@playwright/test'
+import {attach} from './android-webview.mjs'
 import { createInterface } from "node:readline"
 import { fileURLToPath } from "node:url"
 import { execFile, execFileSync, spawn } from 'node:child_process'
@@ -88,12 +89,9 @@ try {
     const maps=shell('run-as',pkg,'cat','/proc/'+pid+'/maps')
     if(!maps.includes('/app_process32')) throw Error('Expected live 32-bit Android process')
   }
-  console.log('Activity started; attaching to debug WebView')
-  ;[device]=await android.devices()
-  device.setDefaultTimeout(20000)
-  const page=await (await device.webView({pkg},{timeout:30000})).page()
-  page.setDefaultTimeout(20000)
-  console.log('WebView attached',await page.evaluate(()=>navigator.userAgent))
+  const session=await attach(pkg,shell)
+  device=session.device
+  const page=session.page
   const button=name=>({selector:'button',name})
   // Only use standard DOM APIs here. Playwright's injected selector engine
   // calls Element.checkVisibility even during locator.evaluate on Chrome 83.
