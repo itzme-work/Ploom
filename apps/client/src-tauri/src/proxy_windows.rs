@@ -127,15 +127,33 @@ fn elevate(
     }
 }
 
+// Called with SESSION locked. Reconnection must not depend on WebView polling.
+fn reap_exited(slot: &mut Option<Session>) -> Result<(), String> {
+    let Some(session) = slot.as_mut() else {
+        return Ok(());
+    };
+    if session.elevating || session.child.try_wait().map_err(|_| "state")?.is_none() {
+        return Err(if session.job.is_some() {
+            "busy"
+        } else {
+            "cleanup"
+        }
+        .into());
+    }
+    session.begin_stop();
+    if !session.finished()? {
+        return Err("cleanup".into());
+    }
+    *slot = None;
+    Ok(())
+}
+
 fn start(
     app: &tauri::AppHandle,
     out: serde_json::Value,
     system: bool,
     tun: bool,
 ) -> Result<(), String> {
-    if tun && std::net::UdpSocket::bind(("172.29.89.1", 0)).is_ok() {
-        return Err("conflict".into());
-    }
     if system && tun {
         return Err("mode".into());
     }
@@ -162,8 +180,9 @@ fn start(
         return Err("integrity".into());
     }
     let mut slot = SESSION.lock().map_err(|_| "state")?;
-    if slot.is_some() {
-        return Err("busy".into());
+    reap_exited(&mut slot)?;
+    if tun && std::net::UdpSocket::bind(("172.29.89.1", 0)).is_ok() {
+        return Err("conflict".into());
     }
     let port = TcpListener::bind(("127.0.0.1", 0))
         .map_err(|_| "port")?
@@ -457,6 +476,37 @@ pub async fn proxy_probe() -> Result<u64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reconnect_reaps_only_exited_children_without_polling() {
+        let child = Command::new("cmd.exe")
+            .args(["/D", "/C", "more"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut slot = Some(Session {
+            generation: std::sync::Arc::new(()),
+            job: Some(job().unwrap()),
+            elevating: false,
+            child,
+            port: 0,
+            sample: None,
+            system: None,
+            started: std::time::Instant::now(),
+            tunnel: None,
+        });
+        assert_eq!(reap_exited(&mut slot).unwrap_err(), "busy");
+        let session = slot.as_mut().unwrap();
+        assert!(session.job.is_some());
+        session.child.kill().unwrap();
+        session.child.wait().unwrap();
+        session.elevating = true;
+        assert!(reap_exited(&mut slot).is_err());
+        slot.as_mut().unwrap().elevating = false;
+        reap_exited(&mut slot).unwrap();
+        assert!(slot.is_none());
+    }
+
     #[tokio::test]
     async fn stop_during_uac_and_timeout_preserves_ownership() {
         let child = Command::new("cmd.exe")
