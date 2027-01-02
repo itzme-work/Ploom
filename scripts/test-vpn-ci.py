@@ -40,6 +40,17 @@ class Checks(unittest.TestCase):
             self.assertEqual(scope("push", "0"*40), "full=true")
             self.assertEqual(scope("workflow_dispatch", "HEAD"), "full=true")
 
+            for file in ("proxy_windows.rs", "windows.rs", "system_proxy.rs", "tray.rs", "new_windows.rs"):
+                path = Path(tmp, "apps/client/src-tauri/src", file)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+                git("add", ".")
+                git("commit", "-qm", file)
+                known = file != "new_windows.rs"
+                self.assertEqual(scope("push", "HEAD~1"), "full=false" if known else "full=true")
+                self.assertNotIn(str(path.relative_to(tmp)), reuse["allowed"])
+                self.assertEqual(str(path.relative_to(tmp)) in reuse["windows_only"], known)
+
     def test_inputs(self):
         inputs = reuse["inputs"]
         base = inputs(workflow)
@@ -80,23 +91,42 @@ class Checks(unittest.TestCase):
             self.assertEqual(missing.call_count, 3)
 
     def test_emulator_precondition(self):
-        script = Path("scripts/engine-lab/emulator-upgrade.sh").read_text()
-        check = script[script.index("packages=$("):script.index('adb install "')]
-        for packages, failure, expected in [("", 0, 0), ("package:test", 0, 0),
-                                            ("package:test", 1, 1), ("Error", 0, 1), ("", 2, 1)]:
-            result = subprocess.run(["bash", "-c", '''set -euo pipefail
-pkg=test
+        script = Path("scripts/engine-lab/emulator-upgrade.sh")
+        self.assertNotIn("adb uninstall", script.read_text())
+        with tempfile.TemporaryDirectory() as tmp:
+            for scenario in ["clean","existing","physical","unknown","wrong-api","adb-error",
+                             "not-hosted","wrong-signer","different-bytes","fixture"]:
+                result = subprocess.run(["bash","-c",r'''
+source scripts/engine-lab/emulator-upgrade.sh
+export PLOOM_RUNNER=github-hosted GITHUB_ACTIONS=true GITHUB_REPOSITORY=itzme-work/Ploom
+export ANDROID_SERIAL=emulator-5554 PLOOM_EXPECTED_API=35
+if [[ $scenario == not-hosted ]]; then PLOOM_RUNNER=self-hosted; fi
 adb() {
-  if [[ $1 == shell ]]; then
-    [[ $failure != 2 ]] || return 1
-    echo "$packages"
-  else
-    [[ $packages == package:test && $failure == 0 ]] || return 1
-    echo Success
-  fi
+  case "$*" in
+    get-serialno) echo "$ANDROID_SERIAL";;
+    "shell getprop ro.kernel.qemu") [[ $scenario == physical ]] && echo 0 || echo 1;;
+    "shell getprop ro.build.version.sdk") [[ $scenario == wrong-api ]] && echo 34 || echo 35;;
+    "shell am get-current-user") echo 0;;
+    "shell pm list packages -u")
+      [[ $scenario != adb-error ]] || return 1
+      echo package:android
+      if [[ $scenario == existing ]]; then echo "package:$pkg"; fi
+      if [[ $scenario == unknown ]]; then echo Error; fi;;
+    "shell pm path "*) echo package:/data/app/test/base.apk;;
+    pull*) echo synthetic > "$3";;
+    *) exit 90;;
+  esac
 }
-'''+check], env=dict(os.environ, packages=packages, failure=str(failure)), capture_output=True)
-            self.assertEqual(result.returncode, expected)
+fixture_cert(){
+  if [[ $scenario == wrong-signer && $1 == *installed.apk ]]; then printf '%064d' 1; else printf '%064d' 2; fi
+}
+require_empty_fixture
+echo synthetic > "$tmp/test.apk"
+if [[ $scenario == different-bytes ]]; then echo changed >> "$tmp/test.apk"; fi
+verify_fixture "$tmp/test.apk"
+'''], env=dict(os.environ, scenario=scenario, tmp=tmp), capture_output=True)
+                self.assertEqual(result.returncode == 0, scenario in ("clean","fixture"), scenario)
+                self.assertNotEqual(result.returncode, 90)
 
 
 if __name__ == "__main__":

@@ -6,8 +6,8 @@ import subprocess
 import yaml
 
 workflow = ".github/workflows/libbox.yml"
-allowed = {workflow, "scripts/reuse-vpn-checks.py", "apps/client/e2e/android-vpn.mjs", "apps/client/e2e/android-webview.mjs", "apps/client/e2e/android-library.mjs", "scripts/engine-lab/emulator-upgrade.sh"}
-windows_only = {"apps/client/src-tauri/src/proxy_windows.rs", "apps/client/e2e/windows-local.mjs",
+allowed = {workflow, "scripts/test-vpn-ci.py", "scripts/vpn-scope.sh", "scripts/engine-lab/android-installed.sh", "scripts/reuse-vpn-checks.py", "apps/client/e2e/android-vpn.mjs", "apps/client/e2e/android-webview.mjs", "apps/client/e2e/android-library.mjs", "scripts/engine-lab/emulator-upgrade.sh"}
+windows_only = {"apps/client/src-tauri/src/"+file for file in ("tray.rs", "windows.rs", "system_proxy.rs")} | {"apps/client/src-tauri/src/proxy_windows.rs", "apps/client/e2e/windows-local.mjs",
                 "scripts/windows-core/helper/main_windows.go"}
 def command(*args):
     return subprocess.check_output(args, text=True, timeout=25)

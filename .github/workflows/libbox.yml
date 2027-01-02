@@ -150,6 +150,7 @@ jobs:
       - uses: reactivecircus/android-emulator-runner@v2
         env:
           PLOOM_EXPECTED_API: ${{ matrix.sdk }}
+          PLOOM_RUNNER: ${{ runner.environment }}
         with:
           api-level: ${{ matrix.sdk }}
           disk-size: 6G

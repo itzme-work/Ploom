@@ -2,7 +2,7 @@
 # Runs in the emulator runner after Android boot. Only synthetic profiles are present.
 set -euo pipefail
 report_failure() {
-    local result=$?
+    local result=${1:-$?}
     if ((result != 0)); then
         adb logcat -d -s PloomVpn:I '*:S' | tail -60 || true
         adb shell dumpsys activity services work.itzme.ploom | grep -E 'ServiceRecord|isForeground|startRequested' || true
@@ -13,16 +13,18 @@ report_failure() {
 trap report_failure EXIT
 api=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
 test "$api" = "${PLOOM_EXPECTED_API%%.*}"
+source scripts/engine-lab/emulator-upgrade.sh
+prepare_fixture
 if [[ "$api" == 36 ]]; then
     adb shell wm size 1920x1200
     adb shell wm density 240
 fi
-adb install packages/Ploom-vpn-emulator.apk
 adb push packages/android-probe /data/local/tmp/ploom-test-probe
 adb shell chmod 700 /data/local/tmp/ploom-test-probe
 failed=0
 for protocol in http shadowsocks reality; do
-    adb shell pm clear work.itzme.ploom
+    verify_fixture "$fixture"
+    adb shell pm clear "$pkg" | grep -F Success
     echo "API $api: starting $protocol"
     provider=()
     case "$protocol" in
@@ -37,7 +39,4 @@ for protocol in http shadowsocks reality; do
         failed=1
     fi
 done
-if [[ "$failed" == 0 && "$api" == 35 && -s packages/previous.apk ]]; then
-    bash scripts/engine-lab/emulator-upgrade.sh
-fi
 exit "$failed"
